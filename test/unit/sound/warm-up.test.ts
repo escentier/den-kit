@@ -45,6 +45,11 @@ describe('warming a patch before playback', () => {
     expect(blocks(() => 0.2)).toBe(3);
   });
 
+  it('stops on sustained headroom when the processor starts out optimized', () => {
+    expect(blocks(() => 1)).toBe(12);
+    expect(blocks(i => (i === 10 ? 2 : 1))).toBe(23);
+  });
+
   it('bounds the wait and the work even without a speedup', () => {
     expect(blocks(() => 500)).toBe(3);
     expect(blocks(() => 2)).toBe(96);

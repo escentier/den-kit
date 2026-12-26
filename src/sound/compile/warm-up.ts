@@ -18,6 +18,7 @@ export function warmBlocks(process: () => void, blockMs: number, now = () => per
   let before = start;
   let cold = 0;
   let fast = 0;
+  let fitting = 0;
   // Limit both the delay on a slow machine and the work with a coarse clock.
   for (let i = 0; i < 96; i++) {
     process();
@@ -30,6 +31,9 @@ export function warmBlocks(process: () => void, blockMs: number, now = () => per
     if (i === 1) cold = cost; // The first call can include compilation.
     // A scheduling pause can inflate the baseline. A block that misses its deadline is never fast.
     fast = cost < blockMs / 4 || (cost < blockMs && cost < cold / 2) ? fast + 1 : 0;
-    if (fast === 3) return;
+    // Already optimized code can start at its steady cost. If two copies fit for
+    // a full 32 ms of audio, do not keep waiting for a speedup that may never come.
+    fitting = cost < blockMs / 2 ? fitting + 1 : 0;
+    if (fast === 3 || fitting * blockMs >= 32) return;
   }
 }

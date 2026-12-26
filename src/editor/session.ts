@@ -1666,7 +1666,7 @@ export class KitSession {
       this.compileIssues.value = [];
       this.wasmBytes.value = artifact.wasm.byteLength;
       this.compile.value = { is: 'ok' };
-      if (this.engine.running) await this.loadIntoEngine(artifact);
+      if (this.engine.running) await this.loadIntoEngine(artifact, previous.is === 'waiting');
       return artifact;
     } catch (error) {
       if (error instanceof CompileFailure) compiled(error.kind, error.issues);
@@ -1691,10 +1691,11 @@ export class KitSession {
     }
   }
 
-  private async loadIntoEngine(artifact: Artifact) {
+  private async loadIntoEngine(artifact: Artifact, keepCurrent = false) {
     const g = this.generated.value;
     try {
       await this.engine.load(artifact, {
+        keepCurrent,
         values: { ...g.values },
         stepped: steppedParams(g),
         voices: !!g.voices,

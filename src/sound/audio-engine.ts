@@ -44,6 +44,8 @@ export const PARAM_GLIDE_SECONDS = 0.015;
 const HEALTH_PAUSE_MS = 250;
 
 export interface LoadInfo {
+  /** An edit can be undone while compiling, leaving the requested sound already playing. */
+  keepCurrent?: boolean;
   values: Record<string, number>;
   /** AudioParams the load sets at once, including gates, pitch in steps and parameters with glide off. */
   stepped?: readonly string[];
@@ -411,6 +413,23 @@ export class AudioEngine {
    */
   async load(artifact: Artifact, info: LoadInfo): Promise<void> {
     const serial = ++this.loadSerial;
+    // Reuse only the exact cached program, in this context, before a different load has
+    // started touching the live graph. Values and sample contents are not part of its hash.
+    const live = this.current;
+    if (
+      info.keepCurrent &&
+      live?.artifact === artifact &&
+      live.ctx === this.ctx &&
+      !this.loadingValues &&
+      !this.rotating &&
+      !this.stopped &&
+      !this.healthMuted &&
+      !info.assets?.length &&
+      !live.info.assets?.length &&
+      Object.keys(live.info.values).length === Object.keys(info.values).length &&
+      Object.entries(info.values).every(([name, value]) => live.info.values[name] === value)
+    )
+      return;
     try {
       await this.swapIn(artifact, info, serial, false);
     } catch (error) {
@@ -555,10 +574,6 @@ export class AudioEngine {
       this.stats.disposed++;
       return;
     }
-    const now = ctx.currentTime,
-      fade = this.options.crossfadeMs / 1000;
-    gain.gain.setValueAtTime(0, now);
-    gain.gain.linearRampToValueAtTime(1, now + fade);
     const previous = this.current;
     this.current = live;
     this.incoming = null;
@@ -573,22 +588,33 @@ export class AudioEngine {
       for (const [note, presses] of this.held)
         for (const { velocity } of presses)
           node.midi.midi?.send({ type: 'noteOn', channel: 0, note, velocity } as never);
-    this.stats.swaps++;
-    this.retryAfterChange(); // a new patch gets a fresh chance if the old one had to be muted
-    this.resume(); // a new patch is heard
+    // Set both ramps together, after preparing the incoming sound. A block can pass while
+    // setting parameters or sending held notes, even when both nodes share a clock.
+    const now = ctx.currentTime,
+      fade = this.options.crossfadeMs / 1000;
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(1, now + fade);
     if (previous) {
       // In the context this one replaced, if it was replaced: each context has its own time.
-      const then = previous.ctx.currentTime;
+      const then = previous.ctx === ctx ? now : previous.ctx.currentTime;
       previous.gain.gain.cancelScheduledValues(then);
       previous.gain.gain.setValueAtTime(previous.gain.gain.value, then);
       previous.gain.gain.linearRampToValueAtTime(0, then + fade);
       this.fading.push(previous);
-      setTimeout(() => {
-        // Avoid processing a silent patch when the audio clock has already finished the fade.
-        if (previous.ctx.currentTime >= then + fade) this.retire(previous);
-        else setTimeout(() => this.retire(previous), 40);
-      }, this.options.crossfadeMs);
+      // Audio time advances in blocks. Recheck a late fade without running both patches
+      // through the whole grace period. A stalled device still gets the same deadline.
+      const deadline = performance.now() + this.options.crossfadeMs + 40;
+      const retire = () => {
+        if (!this.fading.includes(previous)) return;
+        if (previous.ctx.currentTime >= then + fade || performance.now() >= deadline)
+          this.retire(previous);
+        else setTimeout(retire, 4);
+      };
+      setTimeout(retire, this.options.crossfadeMs);
     }
+    this.stats.swaps++;
+    this.retryAfterChange(); // a new patch gets a fresh chance if the old one had to be muted
+    this.resume(); // a new patch is heard
     // At most two nodes alive: retire anything older immediately.
     while (this.fading.length > 1) this.retire(this.fading[0]!);
     this.applyTestSignal();

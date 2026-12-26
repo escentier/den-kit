@@ -400,10 +400,24 @@ describe('audio engine', () => {
         return { frames, longest };
       };
     });
-    await kit(page, k =>
-      k.commit([{ op: 'setConfig', node: 'osc1', key: 'waveform', value: 'sine' }]),
-    );
-    const edited = await kit(page, k => k.generated.value.hash);
+    // Undo after the worker replied but before this generation can reach the audio engine.
+    const { edited, created } = await kit(page, k => {
+      const compile = k.compiler.compile.bind(k.compiler);
+      k.compiler.compile = async (...args: unknown[]) => {
+        k.compiler.compile = compile;
+        const result = await compile(...args);
+        k.undo();
+        return result;
+      };
+      k.commit([{ op: 'setConfig', node: 'osc1', key: 'waveform', value: 'sine' }]);
+      return { edited: k.generated.value.hash, created: k.engine.stats.created };
+    });
+    await page.waitForFunction(expected => {
+      const k = (window as unknown as K).__kit;
+      return k.generated.value.hash === expected && k.compile.value.is === 'ok' && !k.soundWork;
+    }, first);
+    assert.equal(await kit(page, k => k.engine.stats.created), created);
+    await kit(page, k => k.redo());
     assert.notEqual(edited, first);
     const playing = async (hash: string) => {
       await page.waitForFunction(

@@ -272,6 +272,69 @@ describe('replacing the audio context', () => {
     expect(FakeContext.made).toHaveLength(2);
   });
 
+  it('keeps the playing node on an early undo only when nothing needs to be reloaded', async () => {
+    const engine = await running({});
+    const a = artifact('a');
+    const same = { ...info(), keepCurrent: true, values: { gain: 0.5 } };
+    await engine.load(a, same);
+    await engine.load(a, same);
+    expect(made).toHaveLength(1);
+    await engine.load(a, { ...same, values: { gain: 0.7 } });
+    expect(made).toHaveLength(2);
+    await engine.load(a, {
+      ...same,
+      values: { gain: 0.7 },
+      assets: [{ event: 'sample', kind: 'bytes', key: 'sound', read: async () => null }],
+    });
+    expect(made).toHaveLength(3);
+    await engine.dispose();
+  });
+
+  it('an undo supersedes a node already being made, even when going back to the current program', async () => {
+    const engine = await running({});
+    const a = artifact('a');
+    await engine.load(a, info());
+    const pending = engine.load(artifact('b'), info());
+    await engine.load(a, { ...info(), keepCurrent: true });
+    await pending;
+    expect(made[1]!.dispose).toHaveBeenCalledOnce();
+    expect(engine.currentHash).toBe('a');
+    expect(engine.stats.swaps).toBe(2);
+    await engine.dispose();
+  });
+
+  it('starts both sides of a live edit on the same block even if the audio clock advances', async () => {
+    const engine = await running({ crossfadeMs: 30 });
+    const ctx = FakeContext.made[0]!;
+    let frame = 0;
+    vi.spyOn(ctx, 'currentTime', 'get').mockImplementation(() => (frame += 128) / ctx.sampleRate);
+    const gain = () => (engine as unknown as { current: { gain: FakeNode } }).current.gain;
+    await engine.load(artifact('a'), info());
+    const first = gain();
+    await engine.load(artifact('b'), info());
+    const end = gain().gain.ramps.at(-1)!.time;
+    expect(first.gain.ramps.at(-1)).toEqual({ value: 0, time: end });
+    await engine.dispose();
+  });
+
+  it('releases a faded sound after the missing last block without waiting for a stalled clock', async () => {
+    vi.useFakeTimers();
+    const engine = await running({ crossfadeMs: 30 });
+    const loading = swaps(engine, 2);
+    await vi.advanceTimersByTimeAsync(20);
+    await loading;
+    const ctx = FakeContext.made[0]!;
+    const old = (engine as unknown as { fading: { gain: FakeNode }[] }).fading[0]!.gain;
+    const end = old.gain.ramps.at(-1)!.time;
+    const clock = vi.spyOn(ctx, 'currentTime', 'get').mockReturnValue(end - 32 / ctx.sampleRate);
+    await vi.advanceTimersByTimeAsync(26);
+    expect(made[0]!.dispose).not.toHaveBeenCalled();
+    clock.mockReturnValue(end + 96 / ctx.sampleRate);
+    await vi.advanceTimersByTimeAsync(6);
+    expect(made[0]!.dispose).toHaveBeenCalledOnce();
+    await engine.dispose();
+  });
+
   it('retires the previous processor when its fade ends, allowing for a late audio clock', async () => {
     vi.useFakeTimers();
     const engine = await running({ crossfadeMs: 30 });
