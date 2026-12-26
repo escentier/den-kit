@@ -94,6 +94,14 @@ describe('audio engine', () => {
       firstHash,
     );
     assert.ok((await outputPeak(page)) > 0.005, 'still sounding after the swap');
+    assert.equal(
+      await kit(
+        page,
+        k => k.compiler.cached(k.engine.currentHash)?.wasmModule instanceof WebAssembly.Module,
+      ),
+      true,
+      'the patch cache retains the module warmed in the compile worker',
+    );
     // Now break it: a codebox with a syntax error in the signal path.
     const before = await kit(page, k => k.engine.currentHash);
     const r = await kit(
