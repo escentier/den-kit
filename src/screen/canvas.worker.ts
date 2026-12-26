@@ -82,6 +82,8 @@ let last: CanvasFrame | null = null;
 const pending: PendingWrites = new Map();
 let writes = 0;
 let cursor = 'default';
+// Measure the handler itself, even if the page cannot receive its reply for a while.
+const now = performance.now.bind(performance);
 
 // Before the drawing code loads, the worker keeps only computing and drawing: no storage,
 // no way to send or receive, no device (src/work/lockdown.ts). The host's policy for
@@ -252,6 +254,7 @@ onmessage = async (e: MessageEvent) => {
     // The event carries the controls as the page has them now: the last frame may be from before an
     // undo or a redo (or from before a frame could be sent at all). The pointer state follows every
     // event, so the next frame draws the mouse where it is.
+    const start = now();
     const ev = m.event as CanvasPointerEvent;
     const c = m.controls as CanvasControls;
     overlayPending(c, pending, c.acked);
@@ -270,13 +273,14 @@ onmessage = async (e: MessageEvent) => {
         fail(error, 'Pointer');
       }
     }
-    postMessage({ type: 'handled', seq: m.seq });
+    postMessage({ type: 'handled', seq: m.seq, elapsedMs: now() - start });
   } else if (m.type === 'frame') {
+    const start = now();
     const fm = m as FrameMessage;
     overlayPending(fm, pending, fm.acked);
     last = { ...fm, pointer: fm.pointer ?? NO_POINTER };
     if (!ready || !ctx || !draw) {
-      postMessage({ type: 'drawn' });
+      postMessage({ type: 'drawn', elapsedMs: now() - start });
       return;
     }
     const f = frameOf(last);
@@ -298,6 +302,6 @@ onmessage = async (e: MessageEvent) => {
     } catch (error) {
       fail(error, 'Drawing');
     }
-    postMessage({ type: 'drawn' });
+    postMessage({ type: 'drawn', elapsedMs: now() - start });
   }
 };

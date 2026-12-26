@@ -455,3 +455,41 @@ it('shows a connection error if the native account never answers, then lets the 
   assert.deepEqual(errors, []);
   await page.close();
 });
+
+it('keeps a canvas drawing and taking input after a long Stop sharing confirmation', async () => {
+  const { page, dialog, open, requests } = await openUpdate();
+  try {
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => {
+      const code = `export default {
+        pointer(e, f) { if (e.type === 'down') f.state.pressed = true; },
+        draw(ctx, f) { if (f.state.pressed) f.cursor('crosshair'); },
+      };`;
+      window.__kit.commit([
+        {
+          op: 'addElement',
+          element: { id: 'pad', kind: 'canvas', code, rect: { x: 40, y: 40, w: 100, h: 80 } },
+        },
+      ]);
+    });
+    await page.getByTestId('view-ui').click();
+    const pad = page.locator('[data-element=pad] [data-canvas-state]');
+    await pad.and(page.locator('[data-canvas-state=drawn]')).waitFor();
+    await open();
+    const stop = dialog.getByRole('button', { name: 'Stop sharing' });
+    const confirmation = page.waitForEvent('dialog');
+    const click = stop.click();
+    const question = await confirmation;
+    assert.match(question.message(), /Stop sharing\?/);
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    await question.dismiss();
+    await click;
+    assert.deepEqual(requests, []);
+    await page.keyboard.press('Escape');
+    assert.equal(await pad.getAttribute('data-canvas-state'), 'drawn', await pad.innerText());
+    await pad.click();
+    await pad.and(page.locator('[style*="crosshair"]')).waitFor({ timeout: 5000 });
+  } finally {
+    await page.close();
+  }
+});
