@@ -564,9 +564,10 @@ export class AudioEngine {
     this.incoming = null;
     this.incomingSent = null;
     this.loadingValues = null;
-    // The node was made with the values the load began with; knobs may have moved since.
+    // Only schedule automation for knobs that moved since the node got its initial values.
     for (const [name, value] of Object.entries(info.values))
-      this.applyParam(live, name, value, !!info.stepped?.includes(name));
+      if (node.params[name]?.value !== Math.fround(value))
+        this.applyParam(live, name, value, !!info.stepped?.includes(name));
     // Send held notes once the new node has started, including keys pressed while it was loading.
     if (info.voices)
       for (const [note, presses] of this.held)
@@ -582,7 +583,11 @@ export class AudioEngine {
       previous.gain.gain.setValueAtTime(previous.gain.gain.value, then);
       previous.gain.gain.linearRampToValueAtTime(0, then + fade);
       this.fading.push(previous);
-      setTimeout(() => this.retire(previous), this.options.crossfadeMs + 40);
+      setTimeout(() => {
+        // Avoid processing a silent patch when the audio clock has already finished the fade.
+        if (previous.ctx.currentTime >= then + fade) this.retire(previous);
+        else setTimeout(() => this.retire(previous), 40);
+      }, this.options.crossfadeMs);
     }
     // At most two nodes alive: retire anything older immediately.
     while (this.fading.length > 1) this.retire(this.fading[0]!);

@@ -1425,7 +1425,9 @@ export class KitSession {
     // While each slot's sound fits its resident, the resident stays as it is; a new compile holds what each sound needs.
     const fitted = this.generateLive(true);
     const same = fitted.hash && fitted.hash === this.generated.value.hash;
-    const generated = same ? fitted : this.generateLive(false);
+    // With no previous slots there are no capacities to release on a new compile.
+    const generated =
+      same || !this.generated.value.assets.length ? fitted : this.generateLive(false);
     this.generated.value = generated;
     if (same) {
       // The same code can mark other params stepped (a knob's unit set to note).
@@ -1566,12 +1568,15 @@ export class KitSession {
   }
 
   private scheduleCompile() {
+    // During playback, start an isolated edit promptly. Let a burst settle as usual.
+    const live = this.engine.running && this.engine.hasNode;
+    const delay = live && !this.compileTimer && !this.soundWork ? 32 : 120;
     if (this.compileTimer) clearTimeout(this.compileTimer);
     this.compile.value = { is: 'waiting' };
     this.compileTimer = setTimeout(() => {
       this.compileTimer = null;
       void this.compileNow();
-    }, 120);
+    }, delay);
   }
 
   /** Compile a sound on a compiler of its own: the live work's compiles neither replace it nor are replaced by it. */

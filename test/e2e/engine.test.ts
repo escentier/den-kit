@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Page } from 'playwright';
+import type { AudioEngine } from '../../src/sound/audio-engine.ts';
 import {
   openKit,
   outputLoudest,
@@ -94,14 +95,6 @@ describe('audio engine', () => {
       firstHash,
     );
     assert.ok((await outputPeak(page)) > 0.005, 'still sounding after the swap');
-    assert.equal(
-      await kit(
-        page,
-        k => k.compiler.cached(k.engine.currentHash)?.wasmModule instanceof WebAssembly.Module,
-      ),
-      true,
-      'the patch cache retains the module warmed in the compile worker',
-    );
     // Now break it: a codebox with a syntax error in the signal path.
     const before = await kit(page, k => k.engine.currentHash);
     const r = await kit(
@@ -354,6 +347,95 @@ describe('audio engine', () => {
       for (let i = 0; i < patch[channel]!.length; i++)
         worst = Math.max(worst, Math.abs(speakers[channel]![i]! - patch[channel]![i]!));
     assert.ok(worst < 1e-5, `the speakers differ from the patch by up to ${worst}`);
+    await page.close();
+  });
+
+  it('runs the first blocks in the compile worker and reuses the module on undo and redo', async () => {
+    const { page, errors } = await ready();
+    const worker = page.workers().find(w => w.url().includes('compiler.worker'));
+    assert.ok(worker);
+    // Observe the dry run directly. Wall time and device underruns vary with machine load.
+    const calls = await worker.evaluateHandle(() => {
+      let count = 0;
+      const prototype = WebAssembly.Instance.prototype;
+      const get = Object.getOwnPropertyDescriptor(prototype, 'exports')!.get!;
+      Object.defineProperty(prototype, 'exports', {
+        get() {
+          const exports = get.call(this);
+          if (!exports.process) return exports;
+          return {
+            ...exports,
+            process: () => {
+              count++;
+              return exports.process();
+            },
+          };
+        },
+      });
+      return () => count;
+    });
+    const first = await kit(page, k => k.engine.currentHash);
+    await kit(page, k => k.engine.noteOn(48, 100));
+    assert.ok((await outputPeak(page)) > 0.005);
+    // Inspect rendered samples before they reach the device, including the fades in both directions.
+    const recording = await page.evaluateHandle(() => {
+      const engine: AudioEngine = (window as unknown as K).__kit.engine;
+      let frames = 0,
+        zeros = 0,
+        longest = 0;
+      const stop = engine.listen(
+        ({ channels: [left] }) => {
+          frames += left.length;
+          for (const sample of left) {
+            zeros = sample === 0 ? zeros + 1 : 0;
+            longest = Math.max(longest, zeros);
+          }
+        },
+        () => {
+          longest = Infinity;
+        },
+      );
+      return async () => {
+        await stop();
+        return { frames, longest };
+      };
+    });
+    await kit(page, k =>
+      k.commit([{ op: 'setConfig', node: 'osc1', key: 'waveform', value: 'sine' }]),
+    );
+    const edited = await kit(page, k => k.generated.value.hash);
+    assert.notEqual(edited, first);
+    const playing = async (hash: string) => {
+      await page.waitForFunction(
+        expected => (window as unknown as K).__kit.engine.currentHash === expected,
+        hash,
+      );
+      assert.ok((await outputPeak(page)) > 0.005);
+    };
+    await playing(edited);
+    const blocks = await calls.evaluate(count => count());
+    assert.ok(blocks >= 3);
+    const compiled = await page.evaluateHandle(() => {
+      const k = (window as unknown as K).__kit;
+      return k.compiler.cached(k.engine.currentHash).wasmModule;
+    });
+    assert.ok(await compiled.evaluate(module => module instanceof WebAssembly.Module));
+    const started = await kit(page, k => k.compiler.stats.started);
+    await kit(page, k => k.undo());
+    await playing(first);
+    await kit(page, k => k.redo());
+    await playing(edited);
+    const { frames, longest } = await recording.evaluate(stop => stop());
+    assert.ok(frames > 0 && longest < 128, `Longest silence: ${longest} of ${frames} frames`);
+    assert.equal(await calls.evaluate(count => count()), blocks);
+    assert.equal(await kit(page, k => k.compiler.stats.started), started);
+    assert.ok(
+      await compiled.evaluate(module => {
+        const k = (window as unknown as K).__kit;
+        return k.compiler.cached(k.engine.currentHash).wasmModule === module;
+      }),
+    );
+    assert.deepEqual(errors, []);
     await page.close();
   });
 

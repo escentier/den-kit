@@ -18,6 +18,8 @@ vi.mock('@unworklet/core', () => ({ createNode: vi.fn() }));
 vi.mock('@unworklet/core/worklet', () => ({ makeWorkletNamespaceFromMeta: () => ({}) }));
 
 class FakeParam {
+  minValue = 0;
+  maxValue = 1;
   ramps: Array<{ value: number; time: number }> = [];
   value: number;
   constructor(value = 0) {
@@ -268,6 +270,47 @@ describe('replacing the audio context', () => {
     expect(FakeContext.made).toHaveLength(1);
     await engine.load(artifact('a'), info());
     expect(FakeContext.made).toHaveLength(2);
+  });
+
+  it('retires the previous processor when its fade ends, allowing for a late audio clock', async () => {
+    vi.useFakeTimers();
+    const engine = await running({ crossfadeMs: 30 });
+    const load = async (hash: string) => {
+      const loaded = engine.load(artifact(hash), info());
+      await vi.advanceTimersByTimeAsync(12);
+      await loaded;
+    };
+    await load('a');
+    await load('b');
+    expect(made[0]!.dispose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(32);
+    expect(made[0]!.dispose).toHaveBeenCalledOnce();
+    await load('c');
+    const ctx = FakeContext.made[0]!;
+    vi.spyOn(ctx, 'currentTime', 'get').mockReturnValue(ctx.currentTime);
+    await vi.advanceTimersByTimeAsync(32);
+    expect(made[1]!.dispose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(40);
+    expect(made[1]!.dispose).toHaveBeenCalledOnce();
+    await engine.dispose();
+  });
+
+  it('skips unchanged initial values only on a fresh node', async () => {
+    const engine = await running({});
+    const create = vi.mocked(createNode).getMockImplementation()!;
+    const gain = new FakeParam(Math.fround(0.3));
+    const glide = vi.spyOn(gain, 'setTargetAtTime');
+    vi.mocked(createNode).mockImplementationOnce(async (...args) => {
+      const node = await create(...args);
+      Object.assign(node.params, { gain });
+      return node;
+    });
+    await engine.load(artifact('a'), { ...info(), values: { gain: 0.3 } });
+    expect(glide).not.toHaveBeenCalled();
+    // During a glide the audio thread can lag, so an apparent match still needs to be sent.
+    engine.setParam('gain', 0.3);
+    expect(glide).toHaveBeenCalledOnce();
+    await engine.dispose();
   });
 
   it('plays the old context until the swap fades it out, in its own time, and closes it after', async () => {

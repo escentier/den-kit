@@ -36,6 +36,11 @@ describe('warming a patch before playback', () => {
     expect(blocks(i => (i < 30 ? 6 : 1.5))).toBe(33);
   });
 
+  it('does not mistake a slow second call for a speedup while blocks still miss the deadline', () => {
+    const costs = [20, 35, 6, 6, 6, 0.4, 0.4, 0.4];
+    expect(blocks(i => costs[i]!)).toBe(costs.length);
+  });
+
   it('finishes quickly for a light patch', () => {
     expect(blocks(() => 0.2)).toBe(3);
   });

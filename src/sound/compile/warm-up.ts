@@ -28,7 +28,8 @@ export function warmBlocks(process: () => void, blockMs: number, now = () => per
     // Leave room for the other processor during the fade. Even on a machine
     // where that is out of reach, stop after a sustained speedup.
     if (i === 1) cold = cost; // The first call can include compilation.
-    fast = cost < blockMs / 4 || cost < cold / 2 ? fast + 1 : 0;
+    // A scheduling pause can inflate the baseline. A block that misses its deadline is never fast.
+    fast = cost < blockMs / 4 || (cost < blockMs && cost < cold / 2) ? fast + 1 : 0;
     if (fast === 3) return;
   }
 }
