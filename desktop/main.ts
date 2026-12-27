@@ -224,7 +224,7 @@ function setupUpdates(): DesktopUpdates {
   });
 }
 
-/** Wait for the page, never counting the time a person spends answering a question. */
+/** Give each reply from the page 30 seconds, excluding time spent answering a question. */
 async function closePage(win: BrowserWindow, restart?: ReturnType<typeof desktopAI>) {
   const page = win.webContents;
   if (page.isDestroyed() || page.isCrashed()) throw new Error('The editor is gone.');
@@ -283,8 +283,15 @@ async function closePage(win: BrowserWindow, restart?: ReturnType<typeof desktop
     } catch (error) {
       return { refused: error };
     }
-    const close = (discardChanges: boolean) =>
-      Promise.race([lost, page.executeJavaScript(`window.__denKitAfterQuit?.(${discardChanges})`)]);
+    const close = (discardChanges: boolean) => {
+      // Saving a late edit can take as long as the first save.
+      clearTimeout(timer);
+      timer = wait();
+      return Promise.race([
+        lost,
+        page.executeJavaScript(`window.__denKitAfterQuit?.(${discardChanges})`),
+      ]);
+    };
     if ((await close(saved === 'failed')) === false) {
       if (!(await Promise.race([lost, discard('save')]))) {
         cancelUpdate?.();

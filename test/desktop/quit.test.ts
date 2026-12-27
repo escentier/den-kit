@@ -112,6 +112,33 @@ it('closing the window waits for the save before cleanup', { timeout: 25000 }, a
   assert.equal(records.read('cleanup'), 'saved');
 });
 
+for (const stalled of [false, true]) {
+  const outcome = stalled ? 'times out after 30 seconds' : 'gets its own time to save';
+  it(`after the first reply a late edit ${outcome}`, { timeout: 25000 }, async t => {
+    const { kit, exit, records } = await open(t, false, true);
+    await kit.evaluate(
+      ({ app, BrowserWindow }, delays) => {
+        const { mock } = process.getBuiltinModule('node:test')!;
+        const page = BrowserWindow.getAllWindows()[0].webContents;
+        const execute = page.executeJavaScript.bind(page);
+        // Both cases take over 30 seconds in total. Only a single slow reply should time out.
+        mock.timers.enable({ apis: ['setTimeout'] });
+        page.executeJavaScript = (...args) => {
+          mock.timers.tick(delays.shift()!);
+          return execute(...args);
+        };
+        app.quit();
+      },
+      [16_000, stalled ? 31_000 : 16_000],
+    );
+    assert.deepEqual(await exit, [stalled ? 1 : 0, null]);
+    if (!stalled) {
+      assert.equal(records.read('work'), 'edited');
+      assert.equal(records.read('cleanup'), 'saved');
+    }
+  });
+}
+
 for (const lateEdit of [false, true])
   it(
     `asks about the draft and can still cancel when the ${lateEdit ? 'late' : 'first'} write fails`,
