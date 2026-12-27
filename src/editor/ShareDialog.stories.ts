@@ -90,7 +90,7 @@ export const BadgeStays: StoryObj = {
     const badge = await view.findByTestId('share-badge');
     await expect(badge).toBeChecked();
     await expect(badge).toBeDisabled();
-    await expect(view.getByTestId('plan')).toHaveTextContent('Unlimited');
+    await expect(view.getByTestId('plan')).toHaveTextContent('Not in your account');
   },
 };
 

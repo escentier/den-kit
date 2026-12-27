@@ -102,9 +102,9 @@ const NEEDS = {
       absent: { reason: 'Update your browser to record the UI alone.' },
     },
   unmarkedVideo: (env): true | Worded =>
-    env.account.includes('recording-unmarked') || { absent: { reason: 'Unlimited' } },
+    env.account.includes('recording-unmarked') || { absent: { reason: 'Not in your account' } },
   unbadgedShare: (env): true | Worded =>
-    env.account.includes('sharing-unbadged') || { absent: { reason: 'Unlimited' } },
+    env.account.includes('sharing-unbadged') || { absent: { reason: 'Not in your account' } },
 } satisfies Record<string, (env: Environment) => object | true>;
 
 export type Need = keyof typeof NEEDS;

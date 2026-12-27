@@ -13,6 +13,10 @@ change differently.
 
 ## Read these first
 
+This section is for den-kit's team, and so are its links to Notion and Linear. If you are
+not on the team, skip it: what you need to build, run and change den-kit is in this
+repository.
+
 At the start of every session, before you answer a request or change anything, read the
 sources below. Work often starts from a conversation rather than a finished issue, so
 get the background yourself instead of waiting to be told. Do not rely on your own
@@ -79,17 +83,31 @@ Linear.
 
 ## Rules for the repository
 
-The repository and GitHub are public.
+The repository and GitHub are public. People who have never met the team read them, often
+with their own AI, to decide whether to use den-kit, trust it or build on it. Write for
+them.
 
 - Write everything in the repository and on GitHub in English: code, comments, docs, UI
   copy, tests, commit messages, pull requests, issues and review comments. In chat with
   the team, use Japanese.
-- Do not write the real names of team members. Refer to a role, such as "a maintainer",
-  or mention a GitHub account.
+- Write what a reader can understand and check with this repository and pages anyone can
+  open. Do not link to, name or number anything else, such as a Notion page, a Linear
+  issue, a chat, an AI session or a private repository, and do not write "as the issue
+  says" when the issue is not on GitHub: write what it says, or leave it out. The links in
+  [Read these first](#read-these-first) and the issue ID in a branch's name are the only
+  exceptions.
 - Notion and Linear are private. Do not copy, quote or summarize them in the repository
   or on GitHub; the one exception is README's description of what den-kit is for.
-- Keep Linear issue IDs, such as SUA-123, out of the commit messages, pull request titles
-  and descriptions you write. GitHub's merge commits name the branch, and that is fine.
+- Write reasons, requirements, interfaces and UI copy so that they hold whoever runs the
+  account service and whoever embeds den-kit. Say what den-kit needs from a service, such
+  as "needs an account service that returns the ID of the last write". Do not say how one
+  service is built, what state it is in, or in which order things are released: what has to
+  be released first goes in the Linear issue. Do not name other products of the company
+  behind den-kit.
+- Do not write what someone sent in private, such as the text, the work, the pictures, the
+  name or the address in a feedback. Reproduce the problem with a work of your own.
+- Do not write the real names of team members. Refer to a role, such as "a maintainer",
+  or mention a GitHub account.
 - Docs and code comments describe the current state only: do not write how things used
   to be or what changed, such as "previously", "now uses" or "was changed to". Changes
   are recorded in commit messages, pull requests and release notes.
