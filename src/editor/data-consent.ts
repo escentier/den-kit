@@ -117,8 +117,9 @@ export function dataConsent(consent: Consent) {
   }
   /** The person has seen the notices about their data settings. */
   async function told() {
+    if (!view.state) return;
     try {
-      await consent.told();
+      await consent.told(view.state);
     } catch {
       /* the notice comes again the next time den-kit opens */
     }

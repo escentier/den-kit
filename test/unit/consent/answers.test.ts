@@ -125,7 +125,7 @@ describe('with an account', () => {
       untold: ['usage'],
     });
     expect(kept.install).toMatchObject({ began: 'account' });
-    expect(told(kept).untold).toEqual([]);
+    expect(told(kept, stateOf(kept)).untold).toEqual([]);
     reread(kept);
   });
 
@@ -135,6 +135,14 @@ describe('with an account', () => {
     expect(stateOf(kept)).toMatchObject({ of: 'account', untold: ['usage', 'crashes'] });
     // Reading the same answer again does not forget what is still to be told.
     expect(accountSays(kept, yes, e).untold).toEqual(['usage', 'crashes']);
+  });
+
+  it('acknowledges only the kinds shown and leaves a later warning alone', () => {
+    const kept = accountSays(signedIn(nothingKept()), yes, env());
+    const shown = stateOf({ ...kept, untold: ['usage'] });
+    const next = told({ ...kept, unconfirmed: true }, shown);
+    expect(next).toMatchObject({ untold: ['crashes'], unconfirmed: true });
+    expect(told(next, shown)).toBe(next);
   });
 
   it('follows an account that says no: nothing is sent while the person is signed in, and what the device sent is deleted', () => {
@@ -279,7 +287,7 @@ describe('with an account', () => {
     const out = signedOut(changed, e);
     expect(stateOf(out)).toEqual({ is: 'asking', unconfirmed: true });
     reread(out);
-    expect(stateOf(told(out))).toEqual({ is: 'asking' });
+    expect(stateOf(told(out, stateOf(out)))).toEqual({ is: 'asking' });
   });
 
   it('takes the answer to its question as the answer of the device too', () => {

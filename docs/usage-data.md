@@ -229,7 +229,8 @@ if you want to send that data.
 
 Before signing out, den-kit tries to send any pending change. If the session ends before
 the account confirms it, den-kit keeps a notice until you dismiss it, even if you close
-Settings or reopen den-kit. Check **Settings** → **Data** while signed in to make sure
+Settings or reopen den-kit. If an account check then turns sending on, den-kit
+still tells you. Check **Settings** → **Data** while signed in to make sure
 the other devices follow your choice.
 
 After sign-out or when the sign-in expires, this app or browser uses its own answer again.

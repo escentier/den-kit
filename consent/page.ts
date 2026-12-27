@@ -601,9 +601,9 @@ export function pageConsent(parts: ConsentParts): PageConsent {
     },
     set: save,
     applyLocalOff: () => save(),
-    async told() {
+    async told(seen = visible(kept)) {
       await loaded;
-      await change(told(kept));
+      await change(told(kept, seen));
     },
     onChange(listener) {
       listeners.add(listener);

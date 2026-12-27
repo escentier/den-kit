@@ -92,8 +92,8 @@ export interface Consent {
   set(choice: DataChoice, edited?: DataKind): Promise<void>;
   /** Apply local opt-outs to the confirmed account, without enabling any kind. */
   applyLocalOff?(): Promise<void>;
-  /** The person has seen the notices about an unconfirmed change or what the account turned on. */
-  told(): Promise<void>;
+  /** Dismiss only the notices in the state shown to the person, by default the current visible state. */
+  told(seen?: ConsentState): Promise<void>;
   /** The state changed: by `set` or `told`, by signing in or out, or because the account's answer changed elsewhere. */
   onChange(listener: () => void): () => void;
   /**

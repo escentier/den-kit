@@ -246,7 +246,9 @@ describe("the host's answer on den-kit's screens", () => {
     const { consent } = host({ ...on, of: 'account', untold: ['usage'] });
     const view = dataConsent(consent);
     await settled();
+    const shown = view.state;
     await view.told();
+    expect(consent.told).toHaveBeenCalledWith(shown);
     await settled();
     expect(view.state).toMatchObject({ untold: [] });
     vi.mocked(consent.told).mockRejectedValueOnce(Error('disk full'));

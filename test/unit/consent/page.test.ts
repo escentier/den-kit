@@ -1604,6 +1604,47 @@ describe('with an account', () => {
     expect(api.state.consent).toEqual(answer(true, true));
   });
 
+  for (const when of ['before', 'after'] as const)
+    it(`keeps hidden sending notices when dismissing the sign-out warning ${when} the account replies`, async () => {
+      const { open, api, kept } = device();
+      const first = open();
+      await first.consent.set(no);
+      api.state.signedIn = true;
+      api.state.consent = answer(true, true);
+      await first.account.state();
+      await settle();
+      await first.consent.told();
+      api.state.answer = request => (request.method === 'PUT' ? api.json(503, {}) : null);
+      await first.consent.set(no);
+      await settle();
+      await first.account.signOut();
+      api.state.answer = null;
+      api.state.signedIn = true;
+      await first.account.state();
+      await settle();
+      const both = ['usage', 'crashes'];
+      expect(await first.consent.state()).toMatchObject({ unconfirmed: true, untold: both });
+
+      const reply = hold(api, 'GET');
+      const { consent } = open();
+      const shown = await consent.state();
+      await settle();
+      expect(shown).toMatchObject({ unconfirmed: true, checking: true, untold: [] });
+      if (when === 'before') await consent.told();
+      reply(200, { consent: { ...api.state.consent, updated_at: 1 } });
+      await settle();
+      if (when === 'after') await consent.told(shown);
+      expect(kept().unconfirmed).toBeFalsy();
+      expect(await consent.state()).toMatchObject({ untold: both });
+
+      const next = open();
+      await next.consent.state();
+      await settle();
+      expect(await next.consent.state()).toMatchObject({ untold: both });
+      await next.consent.told();
+      expect(kept().untold).toEqual([]);
+    });
+
   it('keeps the notice across automatic checks and reopening after the session expires', async () => {
     const { open, api } = device();
     api.state.signedIn = true;

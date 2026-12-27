@@ -398,11 +398,14 @@ export function answered(
   return given.usage ? next : forgetSent(next);
 }
 
-/** The person has seen the notices about their data settings. */
-export function told(kept: Kept): Kept {
-  return kept.untold.length || kept.unconfirmed
-    ? { ...kept, untold: [], unconfirmed: false }
-    : kept;
+/** A check can hide a notice or finish while the person dismisses another. */
+export function told(kept: Kept, seen: ConsentState): Kept {
+  const kinds = seen.is === 'answered' ? seen.untold : [];
+  const untold = kept.untold.filter(kind => !kinds.includes(kind));
+  const unconfirmed = kept.unconfirmed && !seen.unconfirmed;
+  return untold.length === kept.untold.length && unconfirmed === kept.unconfirmed
+    ? kept
+    : { ...kept, untold, unconfirmed };
 }
 
 /** The person is seen to be signed in. Their account's answer is not known yet, so the device's stays in force. */
