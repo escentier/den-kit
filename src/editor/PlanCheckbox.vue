@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // A checkbox for den-kit's name on what a person makes, such as its mark on a video. Where the person's
-// account does not let them clear it, it stays checked and names the plan that does. Attributes and
-// listeners go to the input.
+// account does not let them clear it, it stays checked and says so. Attributes and listeners go to the
+// input.
 defineOptions({ inheritAttrs: false });
 defineProps<{
   checked: boolean;
