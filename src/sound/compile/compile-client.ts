@@ -103,6 +103,11 @@ export class CompileClient {
     const state = this.state;
     if (state.is === 'disposed')
       return Promise.reject(new CompileFailure('Compiler is disposed.', [], 'disposed'));
+    // Undo can select a cached or in-flight program without queuing another job.
+    if (state.is !== 'idle' && state.queued) {
+      state.queued.reject(new CompileFailure('Superseded by a newer edit.', [], 'superseded'));
+      state.queued = null;
+    }
     const hit = this.cached(generated.hash);
     if (hit) {
       this.stats.cacheHits++;
@@ -126,10 +131,7 @@ export class CompileClient {
     return new Promise<Artifact>((resolve, reject) => {
       const job = { generated, inputs, resolve, reject };
       if (state.is === 'idle') this.start(job, state.worker);
-      else {
-        state.queued?.reject(new CompileFailure('Superseded by a newer edit.', [], 'superseded'));
-        state.queued = job;
-      }
+      else state.queued = job;
     });
   }
 

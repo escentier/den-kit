@@ -5,7 +5,7 @@
 // (`listen`): the copy has no gap, because the context is not replaced for upkeep while it is made. And what a node is
 // sent to go silent, and when a patch that was muted because it ran away is heard again.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { createNode } from '@unworklet/core';
+import { createNode, type NodeErrorEvent } from '@unworklet/core';
 import {
   AudioEngine,
   type EngineEvents,
@@ -137,6 +137,7 @@ const made: Array<{
   sent: unknown[];
   /** Reports runaway audio from the node's processor. */
   runaway: () => void;
+  error: (event: NodeErrorEvent) => void;
 }> = [];
 
 beforeEach(() => {
@@ -160,6 +161,7 @@ beforeEach(() => {
       );
     ctx.nodes++;
     const health: Array<() => void> = [];
+    const errors: Array<(event: NodeErrorEvent) => void> = [];
     const sent: unknown[] = [];
     const node = {
       outputs: { main: new FakeNode(ctx) },
@@ -170,10 +172,16 @@ beforeEach(() => {
         kitHealth: { on: (listener: () => void) => health.push(listener) },
         reset: { emit: () => sent.push('reset') },
       },
-      onError: vi.fn(),
+      onError: (listener: (event: NodeErrorEvent) => void) => errors.push(listener),
       dispose: vi.fn(),
     };
-    made.push({ ctx, dispose: node.dispose, sent, runaway: () => health.forEach(h => h()) });
+    made.push({
+      ctx,
+      dispose: node.dispose,
+      sent,
+      runaway: () => health.forEach(h => h()),
+      error: event => errors.forEach(h => h(event)),
+    });
     return node;
   }) as never);
 });
@@ -273,11 +281,14 @@ describe('replacing the audio context', () => {
   });
 
   it('keeps the playing node on an early undo only when nothing needs to be reloaded', async () => {
-    const engine = await running({});
+    const error = vi.fn();
+    const engine = await running({}, { error });
     const a = artifact('a');
     const same = { ...info(), keepCurrent: true, values: { gain: 0.5 } };
     await engine.load(a, same);
+    made[0]!.error({ code: 'sab-unavailable' });
     await engine.load(a, same);
+    expect(error).not.toHaveBeenCalled();
     expect(made).toHaveLength(1);
     await engine.load(a, { ...same, values: { gain: 0.7 } });
     expect(made).toHaveLength(2);
@@ -287,6 +298,28 @@ describe('replacing the audio context', () => {
       assets: [{ event: 'sample', kind: 'bytes', key: 'sound', read: async () => null }],
     });
     expect(made).toHaveLength(3);
+    await engine.dispose();
+  });
+
+  it.each([
+    { code: 'wasm-trap', message: 'unreachable' },
+    { code: 'block-length-mismatch', expected: 128, received: 256 },
+    { code: 'worklet-initialize-not-called' },
+  ] as const)('replaces a silent processor on early undo after $code', async failure => {
+    const error = vi.fn();
+    const engine = await running({ rotateAfterNodes: 1 }, { error });
+    const a = artifact('a');
+    const undo = () => engine.load(a, { ...info(), keepCurrent: true });
+    await engine.load(a, info());
+    made[0]!.error(failure);
+    expect(error).toHaveBeenCalledWith(
+      'message' in failure ? failure.message : JSON.stringify(failure),
+    );
+    await undo();
+    expect(made).toHaveLength(2);
+    expect(engine.stats.rotations).toBe(1);
+    await undo();
+    expect(made).toHaveLength(2);
     await engine.dispose();
   });
 

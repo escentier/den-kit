@@ -66,6 +66,8 @@ type Health = { is: 'heard'; times: number[]; from: number } | { is: 'muted' };
 
 interface Live {
   node: Node;
+  /** The processor can only emit silence for the rest of this node's lifetime. */
+  failed: boolean;
   gain: GainNode;
   artifact: Artifact;
   info: LoadInfo;
@@ -419,6 +421,7 @@ export class AudioEngine {
     if (
       info.keepCurrent &&
       live?.artifact === artifact &&
+      !live.failed &&
       live.ctx === this.ctx &&
       !this.loadingValues &&
       !this.rotating &&
@@ -536,9 +539,11 @@ export class AudioEngine {
     node.outputs.main!.connect(gain);
     gain.connect(this.rawAnalyser!);
     if (info.audioIn && node.inputs.main) input.connect(node.inputs.main);
+    const live: Live = { node, gain, artifact, info, ctx, master, input, sent, failed: false };
     node.onError(event => {
-      if (event.code !== 'sab-unavailable')
-        this.events.error?.('message' in event ? String(event.message) : JSON.stringify(event));
+      if (event.code === 'sab-unavailable') return; // unworklet falls back to postMessage
+      live.failed = true;
+      this.events.error?.('message' in event ? String(event.message) : JSON.stringify(event));
     });
     // The sounding node and the one being swapped in count (a patch can run away within its first
     // render quanta, before it becomes current); a runaway node that is fading out must not mute its replacement.
@@ -547,7 +552,6 @@ export class AudioEngine {
         if (this.current?.node === node || this.incoming === node) this.onHealth();
       });
     this.attachProbes(node, info.probes);
-    const live: Live = { node, gain, artifact, info, ctx, master, input, sent };
     // Wall time is not audio time: a newly resumed device may take longer to start rendering, and a host may hold
     // its audio still for any length of time.
     const rendered = ctx.currentTime + 256 / ctx.sampleRate;
