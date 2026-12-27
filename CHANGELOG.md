@@ -3,6 +3,62 @@
 Each release pull request adds a dated version section here (`## X.Y.Z — YYYY-MM-DD`);
 [RELEASE.md](RELEASE.md#prepare-a-release) says where its entries come from.
 
+## 0.14.0 — 2026-12-27
+
+On Windows, open a work with a double-click in Explorer, and choose whether the link of a
+work you share shows the "Made with den-kit" badge. ([#359](https://github.com/yuichkun/den-kit/pull/359), [#370](https://github.com/yuichkun/den-kit/pull/370)) 🚀 by @yuichkun
+
+### Work files
+
+- On Windows, double-click a `.denkit` file in Explorer to open it in the desktop app,
+  including files exported by earlier versions. den-kit asks first when it would replace
+  your work. An installed den-kit does this once it has updated to this version. ([#359](https://github.com/yuichkun/den-kit/pull/359)) 🚀 by @yuichkun
+- Work files get den-kit's icon in Explorer, and den-kit joins **Open with**. An app you
+  chose for these files before keeps them. Explorer hides their extension, as it does by
+  default for every type that an app has registered. ([#359](https://github.com/yuichkun/den-kit/pull/359)) 🚀 by @yuichkun
+- A work file of under 1 MB could take gigabytes of memory and storage when you imported it.
+  **Import** now refuses such a file at once as damaged, and your current work stays open. ([#355](https://github.com/yuichkun/den-kit/pull/355)) 🚀 by @yuichkun
+- A work file whose built code parts are more than a work may hold opens without them, with
+  one warning. The code parts show once the workspace builds them. A file with a built code
+  part over 100 MB was refused as a whole before. ([#355](https://github.com/yuichkun/den-kit/pull/355)) 🚀 by @yuichkun
+
+### Sharing
+
+- The page of a shared work shows a "Made with den-kit" badge over the work, which leads to
+  den-kit's site. **Share** has a checkbox for it, **Show a "Made with den-kit" badge in the
+  corner**: clear it before you share a work, or change it at any time on a link you have,
+  without updating the share. ([#370](https://github.com/yuichkun/den-kit/pull/370)) 🚀 by @yuichkun
+
+### AI
+
+- When an AI conversation is too long for the model, send the request again: it starts a new
+  conversation, and the panel keeps showing the earlier one. Before, every request on that
+  model failed. The message says so, and that a model with a larger context in **Settings**
+  keeps the conversation. ([#358](https://github.com/yuichkun/den-kit/pull/358)) 🚀 by @yuichkun
+- When an AI request fails after you added words to it, it ends and says why. Before, it kept
+  "thinking…", and stopping it could leave the AI unusable until you chose **Reconnect AI**. ([#360](https://github.com/yuichkun/den-kit/pull/360)) 🚀 by @yuichkun
+
+### Sound
+
+- After den-kit mutes a feedback loop, turning its gain down brings the sound back by
+  itself, and so does `⌘.` (`Ctrl+.` on Windows) followed by a note. A loop whose gain is
+  still too high stays silent. ([#362](https://github.com/yuichkun/den-kit/pull/362)) 🚀 by @yuichkun
+- After `⌘.`, Histories and codeboxes start from their first values, and the message that
+  the output was muted shows once each time the sound goes silent. A work you exported or
+  shared earlier behaves as before until you export or share it again. ([#362](https://github.com/yuichkun/den-kit/pull/362)) 🚀 by @yuichkun
+
+### Docs
+
+- The usage guide links to the browser editor itself. ([#368](https://github.com/yuichkun/den-kit/pull/368)) 🚀 by @yuichkun
+
+### Downloads
+
+- **Windows x64** — The `den-kit-0.14.0-win-x64.exe` installer is **unsigned**, so Windows
+  may warn about an unknown publisher. **Mac** builds are signed and notarized.
+- **Web** — For web servers, `den-kit-0.14.0-web.zip` includes the browser editor, the
+  handler that serves it (`server/page.js`), the share player and the files for serving
+  code parts. Use `den-kit-0.14.0-web.zip.sha256` to verify the download.
+
 ## 0.13.1 — 2026-12-25
 
 - Zoom in on some modules in **Sound**, go to **UI** or **Code** and come back: the patch is
