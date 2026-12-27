@@ -209,6 +209,7 @@ export async function buildPlayable(session: KitSession, doc: PatchDocument, sha
       meta: artifact.meta,
       processorName: artifact.processorName,
       sampleRate: artifact.sampleRate,
+      probeOrder: 'code-unit',
       assetFrames,
     },
     parts,

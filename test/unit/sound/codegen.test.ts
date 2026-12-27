@@ -19,6 +19,25 @@ const wire = (a: string, b: string): Intent => ({
 });
 
 describe('codegen', () => {
+  it('matches the channel order and count of the processor a share carries', () => {
+    const ids = [
+      'scopea',
+      'scopeB',
+      'scoped',
+      'scopec',
+      'scopee',
+      'scopef',
+      'scopeg',
+      'scopeh',
+      'scopei',
+    ];
+    const doc = build(...ids.map(id => node(id, 'ui.scope')));
+    const channels = (names: string[]) => names.map((node, channel) => ({ node, channel }));
+    expect(generate(doc, catalog).probes).toEqual(channels([...ids].sort()));
+    expect(generate(doc, catalog, { legacyProbes: true }).probes).toEqual(
+      channels(['scopea', 'scopeB', 'scopec', 'scoped', 'scopee', 'scopef', 'scopeg', 'scopeh']),
+    );
+  });
   it('empty and UI-only patches have nothing to compile', () => {
     expect(generate(emptyDocument(), catalog)).toMatchObject({
       source: '',

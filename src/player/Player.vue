@@ -235,6 +235,7 @@ onMounted(async () => {
     // The slots hold what the build's sound was compiled for.
     const frames = manifest.processor.assetFrames ?? {};
     generated.value = generate(read.doc, catalog, {
+      legacyProbes: manifest.processor.probeOrder !== 'code-unit',
       assetFrames: (_, path) => {
         const n = frames[path];
         return typeof n === 'number' && Number.isFinite(n) ? n : undefined;

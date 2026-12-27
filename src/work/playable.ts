@@ -129,6 +129,8 @@ export interface PlayableManifest {
     meta: unknown;
     processorName: string;
     sampleRate: number;
+    /** Without this field the processor carries the first eight monitors in locale order. */
+    probeOrder?: 'code-unit';
     /** The length in frames of each audio asset it was compiled for, by path: the player sizes the same slots. */
     assetFrames?: Record<string, number>;
   };

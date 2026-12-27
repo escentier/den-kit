@@ -127,6 +127,8 @@ interface OutRef {
 export interface GenerateOptions extends FlattenOptions {
   /** An offline listen needs no full-length buffer for each scope and meter. */
   mainOnly?: boolean;
+  /** Reconstruct channels for a shared processor compiled with eight locale-ordered probes. */
+  legacyProbes?: boolean;
   /**
    * The frames an audio asset slot's sound has (its event, the asset's path; '' for none), when known: the slot's
    * resident holds that many (assetCapacity). Unknown: the least a resident holds.
@@ -195,13 +197,15 @@ export function generate(
   const kind = (id: NodeId) => def(id).kind;
   const live = (id: NodeId) => analysis.live.has(id);
   const outNode = Object.values(doc.nodes).find(n => n.type === 'kit.out' && live(n.id));
-  // The player rebuilds this list from the work, possibly in another locale.
-  const probeNodes = options.mainOnly
+  const probeIds = options.mainOnly
     ? []
-    : Object.keys(doc.nodes)
-        .filter(id => (node(id).type === 'ui.scope' || node(id).type === 'ui.meter') && live(id))
-        .sort()
-        .map(node);
+    : Object.keys(doc.nodes).filter(
+        id => (node(id).type === 'ui.scope' || node(id).type === 'ui.meter') && live(id),
+      );
+  // A share uses the release's player with the processor from the uploaded build.
+  const probeNodes = (
+    options.legacyProbes ? probeIds.sort((a, b) => a.localeCompare(b)).slice(0, 8) : probeIds.sort()
+  ).map(node);
   const ports = probeOutputs(probeNodes.length);
   if (!outNode && !probeNodes.length)
     return empty([
