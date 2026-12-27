@@ -285,7 +285,12 @@ export class History {
         const until = stampsOf(this.undoStack[host]!).find(stamp => stamp > stamps[i]!)!;
         for (let j = i + 1; j < tx.ops.length && stamps[j]! < until; j++) {
           const edit = tx.ops[j]!;
-          if (edit.op === 'setField' && edit.field === 'pos' && edit.node === op.node.id)
+          if (edit.op === 'removeNode' && edit.node.id === op.node.id) break;
+          if (
+            edit.op === 'setField' &&
+            edit.node === op.node.id &&
+            (edit.field === 'pos' || (edit.field === 'panel' && !edit.from && edit.to))
+          )
             keep(j, host);
           if (
             (edit.op === 'addEdge' || edit.op === 'removeEdge') &&
@@ -437,46 +442,57 @@ function splitOrders(stack: Transaction[], tx: Transaction, left: Map<number, nu
   if (start?.op !== 'setUi') return before;
   const revisions = stampsOf(tx);
   const since = revisions[first]!;
+  const request = stack.length - 1;
+  const boundaries = new Set([request]);
   const timeline = stack
-    .flatMap(step => {
+    .flatMap((step, index) => {
       const stamps = stampsOf(step);
       return step.ops.flatMap((op, i) => {
         const stamp = stamps[i]!;
         if (stamp < since || op.op !== 'setUi' || op.field !== 'order') return [];
-        const owner = step === tx ? stack[left.get(i) ?? -1] : step;
-        return [{ to: op.to as string[], stamp, owner }];
+        const owner = step === tx ? (left.get(i) ?? index) : index;
+        if (owner >= 0) boundaries.add(owner);
+        const from = op.from as string[];
+        const to = op.to as string[];
+        // A removal leaves its slot free. A placement only puts one ID on
+        // top. Neither should replay a separate arrangement that was undone.
+        if (owner === request || to.length < from.length) return [];
+        const added =
+          to.length === from.length + 1 && from.every((id, j) => id === to[j])
+            ? to.at(-1)
+            : undefined;
+        return [{ to, added, stamp, owner }];
       });
     })
     .sort((a, b) => a.stamp - b.stamp);
-  let order = tx.carriedOrder ?? (start.from as string[]);
-  for (const { to, owner } of timeline) {
-    if (owner && !before.has(owner)) before.set(owner, order);
-    // A control can survive even when its order edit belongs to the undone step.
-    order = [...new Set([...order, ...to])];
-    if (owner) {
-      const present = new Set(to);
-      let i = 0;
-      order = order.map(id => (present.has(id) ? to[i++]! : id));
-    }
-  }
-  before.set(tx, order);
-  // Undoing a carried removal can bring a layer back without an order edit.
-  // Its slot is the one left after undoing the next step that changes the order.
-  const restores = new Set<number>();
+  // A carried removal can restore a layer even without an order edit.
   for (const [i, host] of left) {
-    if (revisions[i]! < since) continue;
+    if (host < 0 || revisions[i]! < since) continue;
     const op = tx.ops[i]!;
     if (
       (op.op === 'removeNode' && op.node.panel) ||
       (op.op === 'setField' && op.field === 'panel' && !op.to) ||
       op.op === 'removeElement'
     )
-      restores.add(host);
+      boundaries.add(host);
   }
-  for (let i = stack.length - 2; i >= 0; i--) {
-    const step = stack[i]!;
-    order = before.get(step) ?? order;
-    if (restores.has(i)) before.set(step, order);
+  // A later operation can join an earlier step. Replay the order edits
+  // that survive each undo, in the order they actually happened.
+  for (const index of boundaries) {
+    let order = new Set(tx.carriedOrder ?? (start.from as string[]));
+    for (const { to, owner, added } of timeline) {
+      if (owner >= index) continue;
+      if (added) {
+        order.delete(added);
+        order.add(added);
+        continue;
+      }
+      for (const id of to) order.add(id);
+      const present = new Set(to);
+      let i = 0;
+      order = new Set([...order].map(id => (present.has(id) ? to[i++]! : id)));
+    }
+    before.set(stack[index]!, [...order]);
   }
   return before;
 }
@@ -500,16 +516,24 @@ function prerequisites(
         ((edit.op === 'removeNode' && edit.node.id === id) ||
           (edit.op === 'removeElement' && edit.element.id === id)),
     );
-    if (freed >= 0) {
-      needed.push(freed);
-      // A new layer using the old ID enters on top, in its own slot.
-      const placement = ops[i - 1];
-      if (
-        placement?.op === 'setUi' &&
-        placement.field === 'order' &&
-        (placement.to as string[]).at(-1) === id
-      )
-        needed.push(i - 1);
+    if (freed >= 0) needed.push(freed);
+  }
+  // Keep entry and exit with the layer they place or remove. Only a
+  // group change can come between leaveStack and the removal itself.
+  if (
+    ((op.op === 'addNode' || op.op === 'removeNode') && op.node.panel) ||
+    op.op === 'addElement' ||
+    op.op === 'removeElement' ||
+    (op.op === 'setField' && op.field === 'panel' && (!op.from || !op.to))
+  ) {
+    for (let j = i - 1; j >= 0 && stamps[j] === stamps[i]; j--) {
+      const edit = ops[j]!;
+      if (edit.op !== 'setUi') break;
+      if (edit.field === 'order') {
+        needed.push(j);
+        break;
+      }
+      if (edit.field !== 'groups') break;
     }
   }
   // Glide and spread replace the settings for all inputs together.

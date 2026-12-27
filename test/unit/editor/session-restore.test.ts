@@ -509,6 +509,66 @@ export default defineSubgraph(() => ({
     },
   );
 
+  it.each(['addNode', 'setPanel', 'setRect'])(
+    'keeps a moved replacement above the backdrop when undoing a second publication (%s)',
+    placement => {
+      const storage = memoryStorage();
+      const s = session(storage);
+      s.restore('bass');
+      const ai = { author: { kind: 'ai-llm', take: 'rq' }, group: 'rq' } as const;
+      const plate: Intent = {
+        op: 'addElement',
+        element: {
+          id: 'plate',
+          kind: 'shape',
+          shape: 'rect',
+          rect: { ...panel, w: 180 },
+          style: { fill: [{ kind: 'color', color: '#222' }] },
+        },
+      };
+      const original = { id: 'knob1', type: 'ui.knob', panel: { ...panel, x: 360 } };
+      expect(s.commit([{ op: 'addNode', node: original }, plate]).ok).toBe(true);
+      const start = s.doc.value;
+      expect(start.ui.order).toEqual(['knob1', 'plate']);
+
+      expect(s.commit([{ op: 'removeNode', id: 'knob1' }], ai).ok).toBe(true);
+      const { widget, id } = controlFor(s.doc.value, catalog, {
+        node: 'filter1',
+        port: 'resonance',
+        publish: true,
+        panel,
+      });
+      expect(id).toBe('knob1');
+      if (placement !== 'addNode') delete widget.panel;
+      expect(s.commit([{ op: 'addNode', node: widget }], ai).ok).toBe(true);
+      if (placement === 'setPanel')
+        expect(s.commit([{ op: 'setPanel', node: id, panel }], ai).ok).toBe(true);
+      if (placement === 'setRect')
+        expect(s.commit([{ op: 'setRect', id, rect: panel }], ai).ok).toBe(true);
+      expect(s.commit([{ op: 'setRect', id, rect: { ...panel, x: 20 } }]).ok).toBe(true);
+      const moved = s.doc.value;
+      expect(moved.ui.order).toEqual(['plate', 'knob1']);
+      expect(s.commit(knob('gain1', 'gain')(s)).ok).toBe(true);
+      const withGain = s.doc.value;
+      expect(withGain.ui.order).toEqual(['plate', 'knob1', 'knob2']);
+      expect(s.commit([{ op: 'setLabel', node: 'osc1', label: 'Saw' }], ai).ok).toBe(true);
+      const end = s.doc.value;
+
+      function check(expected: typeof start) {
+        expect(expectReopens(s, storage).map(item => item.id)).toEqual(expected.ui.order);
+        expect(s.doc.value).toEqual({ ...expected, revision: s.doc.value.revision });
+      }
+      for (const expected of [withGain, moved, start]) {
+        s.undo();
+        check(expected);
+      }
+      for (const expected of [moved, withGain, end]) {
+        s.redo();
+        check(expected);
+      }
+    },
+  );
+
   it.each(['new id', 'reuse id', 'reuse id twice'])(
     'undoes separate cables after publishing a replacement input (%s)',
     async mode => {

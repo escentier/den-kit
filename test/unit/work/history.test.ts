@@ -681,6 +681,20 @@ describe('undoing every step gives back the work before the request', () => {
     checkOrders(w, ['ab', 'abc', 'abcd', 'bcd']);
   });
 
+  it('keeps a renamed replacement above the background when another layer is undone', () => {
+    const w = work([knob('a'), shape('b')]);
+    ai(w, [
+      shape('c'),
+      { op: 'removeNode', id: 'a' },
+      { op: 'addNode', node: { id: 'a', type: 'ui.knob' } },
+    ]);
+    ai(w, [{ op: 'setPanel', node: 'a', panel: { x: 20, y: 10, w: 84, h: 96 } }]);
+    mine(w, [{ op: 'setLabel', node: 'a', label: 'Resonance' }]);
+    mine(w, [knob('d')]);
+    ai(w, [{ op: 'setLabel', node: 'osc1', label: 'Saw' }]);
+    checkOrders(w, ['ab', 'ba', 'bad', 'bcad']);
+  });
+
   it.each(['a', 'b', 'c'])('remembers where %s was before two different deletions', id => {
     const w = work(['a', 'b', 'c'].map(knob));
     const other = id === 'b' ? 'a' : 'b';
