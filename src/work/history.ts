@@ -289,7 +289,7 @@ export class History {
           if (
             edit.op === 'setField' &&
             edit.node === op.node.id &&
-            (edit.field === 'pos' || (edit.field === 'panel' && !edit.from && edit.to))
+            (edit.field === 'pos' || edit.field === 'panel')
           )
             keep(j, host);
           if (

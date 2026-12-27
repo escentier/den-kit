@@ -681,6 +681,27 @@ describe('undoing every step gives back the work before the request', () => {
     checkOrders(w, ['ab', 'abc', 'abcd', 'bcd']);
   });
 
+  it.each(['setPanel', 'setRect'])(
+    'restores a renamed knob after the request hides it and places it again with %s',
+    placement => {
+      const panel = { x: placement === 'setPanel' ? 10 : 50, y: 10, w: 84, h: 96 };
+      const { requestUndone } = check(
+        [
+          knob('d'),
+          { op: 'setPanel', node: 'd', panel: null },
+          placement === 'setPanel'
+            ? { op: 'setPanel', node: 'd', panel }
+            : { op: 'setRect', id: 'd', rect: panel },
+        ],
+        [{ op: 'setLabel', node: 'd', label: 'Resonance' }],
+        [{ op: 'setLabel', node: 'osc1', label: 'Saw' }],
+        [shape('a')],
+      );
+      expect(requestUndone.nodes.d?.panel).toEqual(panel);
+      expect(requestUndone.ui.order).toEqual(['a', 'd']);
+    },
+  );
+
   it('keeps a renamed replacement above the background when another layer is undone', () => {
     const w = work([knob('a'), shape('b')]);
     ai(w, [
