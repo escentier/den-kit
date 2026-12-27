@@ -300,6 +300,19 @@ const forgetSent = (kept: Kept): Kept =>
     ? { ...kept, forgetting: [...new Set([...kept.forgetting, ...kept.used])], used: [] }
     : kept;
 
+type Edit = DataKind | 'answer' | 'apply' | 'reconcile';
+
+/** What the person edited, independent of any temporary pauses or changes
+ * to the account while the host was saving the choice. */
+function changedKinds(before: Kept, edit: Edit) {
+  const basis = before.account;
+  return DATA_KINDS.filter(kind =>
+    edit === 'apply'
+      ? before.heldOff?.includes(kind) && basis?.is === 'read' && basis.answer[kind]
+      : edit === 'answer' || edit === 'reconcile' || edit === kind,
+  );
+}
+
 /**
  * The person answers den-kit's question, or changes the answer in Settings. Signed in, it becomes their
  * account's answer; a change in Settings then leaves the device's own answer as it is, except that what the
@@ -310,7 +323,7 @@ export function answered(
   choice: DataChoice,
   env: Env,
   before = kept,
-  edit: DataKind | 'answer' | 'apply' | 'reconcile' = 'answer',
+  edit: Edit = 'answer',
 ): Kept {
   const basis = before.account;
   const previous = inForce(before);
@@ -340,11 +353,7 @@ export function answered(
   // A Settings edit identifies only the switches the person chose. Keep that
   // distinction through a delayed first read, consecutive edits and a restart.
   // An account permission learned during a save must never enter the device answer.
-  const changed = DATA_KINDS.filter(kind =>
-    edit === 'apply'
-      ? before.heldOff?.includes(kind) && basis?.is === 'read' && basis.answer[kind]
-      : edit === 'answer' || edit === 'reconcile' || edit === kind,
-  );
+  const changed = changedKinds(before, edit);
   const edited = DATA_KINDS.filter(
     kind =>
       changed.includes(kind) ||
@@ -395,7 +404,10 @@ export function answered(
     previous ? 'settings' : 'first',
     env,
   );
-  return given.usage ? next : forgetSent(next);
+  // A pause can make usage false without the person asking to delete anything.
+  return edit !== 'reconcile' && changed.includes('usage') && !choice.usage
+    ? forgetSent(next)
+    : next;
 }
 
 /** A check can hide a notice or finish while the person dismisses another. */
@@ -445,6 +457,7 @@ export function accountSays(
   writeId?: string,
 ): Kept {
   if (!kept.account) return kept;
+  const accountDeclinedUsage = usable(answer) && !answer.usage;
   let is: 'read' | 'unsent' = 'read';
   let unconfirmed = kept.unconfirmed;
   if (kept.account.is === 'unsent') {
@@ -505,7 +518,7 @@ export function accountSays(
       kind => active?.[kind] && (kept.untold.includes(kind) || !before?.[kind]),
     ),
   };
-  return active?.usage ? followed : forgetSent(followed);
+  return accountDeclinedUsage && !active?.usage ? forgetSent(followed) : followed;
 }
 
 /** An unidentified account can restrict the device during a check. It cannot
@@ -574,20 +587,29 @@ export function signedOut(kept: Kept, env: Env): Kept {
 
 /** A save outlived the session in which the choice was made. Keep any new no on
  * this device, but never send that session's permissions to another account. */
-export function interrupted(kept: Kept, choice: DataChoice, env: Env): Kept {
-  const device = keepOff(kept.device, { ...choice, version: CONSENT_VERSION });
+export function interrupted(
+  kept: Kept,
+  choice: DataChoice,
+  env: Env,
+  before: Kept,
+  edit: Edit,
+): Kept {
+  const changed = changedKinds(before, edit);
+  const device = kept.device && { ...kept.device };
+  if (device) for (const kind of changed) if (!choice[kind]) device[kind] = false;
   const next = { ...kept, device, unconfirmed: true };
   const current = kept.account;
-  if (
+  const saved =
     device &&
     current &&
     current.is !== 'unknown' &&
     current.fromDevice &&
     !sameAnswer(current.answer, device)
-  )
-    return answered(next, both(device, current.answer), env, next, 'reconcile');
-  const saved = settle(next, 'settings', env);
-  return inForce(saved)?.answer.usage ? saved : forgetSent(saved);
+      ? answered(next, both(device, current.answer), env, next, 'reconcile')
+      : settle(next, 'settings', env);
+  return changed.includes('usage') && !choice.usage && !inForce(saved)?.answer.usage
+    ? forgetSent(saved)
+    : saved;
 }
 
 /** A run of the install begins: it says how the install began and what was lost, and neither is said again. */

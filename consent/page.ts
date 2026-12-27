@@ -590,7 +590,8 @@ export function pageConsent(parts: ConsentParts): PageConsent {
         : [];
     function saved(current: Kept) {
       if (local.length) return holdOff(current, local, once);
-      if (before.account && savingIn !== session) return interrupted(current, given, once);
+      if (before.account && savingIn !== session)
+        return interrupted(current, given, once, before, edit);
       return answered(current, given, once, before, edit);
     }
     await write(saved(before));

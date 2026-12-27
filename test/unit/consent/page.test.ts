@@ -429,6 +429,100 @@ describe('crash reports', () => {
 
 describe('with an account', () => {
   const no = answer(false, false);
+
+  /** This device sent records before signing in. The first account reply cannot
+   * identify the account, so usage pauses without a request to delete anything. */
+  async function unscopedPause() {
+    const here = device();
+    const { open, api, kept, time } = here;
+    const page = open();
+    await page.consent.set(yes);
+    const run = await page.consent.run();
+    page.consent.record(run!.id, record(0));
+    await time.advance(SEND.afterMs);
+    expect(api.batches()).toHaveLength(1);
+    api.state.signedIn = true;
+    api.state.consent = answer(true, true);
+    api.state.answer = request =>
+      request.path === '/v1/consent'
+        ? new Response(JSON.stringify({ consent: { ...answer(false, true), updated_at: 1 } }))
+        : null;
+    await page.account.state();
+    await settle();
+    expect(await page.consent.state()).toMatchObject({ usage: null, crashes: true });
+    expect(kept()).toMatchObject({ used: [run!.install], forgetting: [] });
+    return { ...here, page, install: run!.install };
+  }
+
+  for (const recovery of ['retry', 'restart'] as const)
+    for (const allowed of [false, true])
+      it(`waits for a confirmed usage answer after a crash-only edit on an unscoped read (${recovery}, usage ${allowed})`, async () => {
+        const { page, open, api, time, kept, install } = await unscopedPause();
+        api.state.answer = () => Promise.reject(new TypeError('Offline'));
+        await page.consent.set(no, 'crashes');
+        await settle();
+        expect(kept()).toMatchObject({ used: [install], forgetting: [] });
+        expect(api.to('/v1/usage/forget')).toEqual([]);
+
+        api.state.consent = answer(allowed, true);
+        api.state.answer = null;
+        const next = recovery === 'restart' ? open() : page;
+        if (recovery === 'restart') await next.consent.state();
+        else await time.advance(WAIT.longestRetryMs);
+        await settle();
+        expect(api.state.consent).toEqual(answer(allowed, false));
+        expect(!!(await next.consent.run())).toBe(allowed);
+        expect(api.state.forgotten).toEqual(allowed ? [] : [install]);
+        if (allowed) {
+          const ids = kept().used;
+          expect(ids).toContain(install);
+          await next.consent.set(no, 'usage');
+          await settle();
+          expect(api.state.forgotten).toEqual(ids);
+        }
+      });
+
+  it('does not turn an unscoped pause into a deletion if the session expires during a crash-only edit', async () => {
+    const { page, api, storage, kept, install } = await unscopedPause();
+    const resume = pauseWrites(storage);
+    const saving = page.consent.set(no, 'crashes');
+    await settle();
+    api.state.signedIn = false;
+    api.state.answer = null;
+    await page.account.state();
+    await settle();
+    resume();
+    await saving;
+    await settle();
+    expect(kept()).toMatchObject({ used: [install], forgetting: [] });
+    expect(api.to('/v1/usage/forget')).toEqual([]);
+  });
+
+  it('still deletes earlier records if the session expires during an explicit usage opt-out', async () => {
+    const { open, api, storage, time } = device();
+    const { consent, account } = open();
+    await consent.set(yes);
+    const run = await consent.run();
+    consent.record(run!.id, record(0));
+    await time.advance(SEND.afterMs);
+    expect(api.batches()).toHaveLength(1);
+    api.state.signedIn = true;
+    api.state.consent = answer(true, true);
+    await account.state();
+    await settle();
+    const resume = pauseWrites(storage);
+    const saving = consent.set(answer(false, true), 'usage');
+    await settle();
+    api.state.signedIn = false;
+    await account.state();
+    await settle();
+    resume();
+    await saving;
+    await settle();
+    expect(api.state.forgotten).toContain(run!.install);
+    expect(await consent.run()).toBeNull();
+  });
+
   /** Records saved by a host that did not keep revisions or know the account scope. */
   function legacy(is: 'read' | 'unsent', saved: ReturnType<typeof answer>) {
     return device({
