@@ -8,7 +8,7 @@ import type { AccountSession } from '../src/host/index.ts';
 import type { UsageRecord } from '../src/host/usage.ts';
 import { Queue, type QueueParts, type RunHeader, type Waiting } from './queue.ts';
 
-/** The form of what is sent. The receiver reads every version den-kit has sent. */
+/** The form of what is sent. A receiver has to read every version den-kit has sent. */
 const BATCH_VERSION = 1;
 const PATH = '/v1/usage/batch';
 
