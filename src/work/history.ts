@@ -450,17 +450,20 @@ function splitOrders(stack: Transaction[], tx: Transaction, left: Map<number, nu
       return step.ops.flatMap((op, i) => {
         const stamp = stamps[i]!;
         if (stamp < since || op.op !== 'setUi' || op.field !== 'order') return [];
-        const owner = step === tx ? (left.get(i) ?? index) : index;
-        if (owner >= 0) boundaries.add(owner);
         const from = op.from as string[];
         const to = op.to as string[];
         // A removal leaves its slot free. A placement only puts one ID on
         // top. Neither should replay a separate arrangement that was undone.
-        if (owner === request || to.length < from.length) return [];
         const added =
           to.length === from.length + 1 && from.every((id, j) => id === to[j])
             ? to.at(-1)
             : undefined;
+        // enterStack immediately precedes its placement. The step keeping
+        // that layer owns its slot, even when another control changed the
+        // shared order first.
+        const owner = step === tx ? (left.get(added ? i + 1 : i) ?? index) : index;
+        if (owner >= 0) boundaries.add(owner);
+        if (owner === request || to.length < from.length) return [];
         return [{ to, added, stamp, owner }];
       });
     })

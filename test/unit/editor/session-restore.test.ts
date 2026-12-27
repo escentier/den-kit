@@ -509,9 +509,13 @@ export default defineSubgraph(() => ({
     },
   );
 
-  it.each(['addNode', 'setPanel', 'setRect'])(
-    'keeps a moved replacement above the backdrop when undoing a second publication (%s)',
-    placement => {
+  it.each(
+    ['addNode', 'setPanel', 'setRect'].flatMap(placement =>
+      [true, false].map(gainFirst => ({ placement, gainFirst })),
+    ),
+  )(
+    'restores the layer of each knob that used the same ID ($placement, gain first: $gainFirst)',
+    ({ placement, gainFirst }) => {
       const storage = memoryStorage();
       const s = session(storage);
       s.restore('bass');
@@ -526,7 +530,11 @@ export default defineSubgraph(() => ({
           style: { fill: [{ kind: 'color', color: '#222' }] },
         },
       };
-      const original = { id: 'knob1', type: 'ui.knob', panel: { ...panel, x: 360 } };
+      const original = {
+        id: 'knob1',
+        type: 'ui.knob',
+        panel: { ...panel, x: gainFirst ? 12 : 360 },
+      };
       expect(s.commit([{ op: 'addNode', node: original }, plate]).ok).toBe(true);
       const start = s.doc.value;
       expect(start.ui.order).toEqual(['knob1', 'plate']);
@@ -545,12 +553,16 @@ export default defineSubgraph(() => ({
         expect(s.commit([{ op: 'setPanel', node: id, panel }], ai).ok).toBe(true);
       if (placement === 'setRect')
         expect(s.commit([{ op: 'setRect', id, rect: panel }], ai).ok).toBe(true);
-      expect(s.commit([{ op: 'setRect', id, rect: { ...panel, x: 20 } }]).ok).toBe(true);
-      const moved = s.doc.value;
-      expect(moved.ui.order).toEqual(['plate', 'knob1']);
-      expect(s.commit(knob('gain1', 'gain')(s)).ok).toBe(true);
-      const withGain = s.doc.value;
-      expect(withGain.ui.order).toEqual(['plate', 'knob1', 'knob2']);
+      const move: Intent[] = [{ op: 'setRect', id, rect: { ...panel, x: 20 } }];
+      const gain = knob('gain1', 'gain');
+      const edit = gainFirst ? gain(s) : move;
+      expect(s.commit(edit).ok).toBe(true);
+      // Only the move needs the replacement. Gain alone leaves the original knob in place.
+      const first = gainFirst ? applyIntents(start, edit, catalog).doc : s.doc.value;
+      expect(first.ui.order).toEqual(gainFirst ? ['knob1', 'plate', 'knob2'] : ['plate', 'knob1']);
+      expect(s.commit(gainFirst ? move : gain(s)).ok).toBe(true);
+      const both = s.doc.value;
+      expect(both.ui.order).toEqual(['plate', 'knob1', 'knob2']);
       expect(s.commit([{ op: 'setLabel', node: 'osc1', label: 'Saw' }], ai).ok).toBe(true);
       const end = s.doc.value;
 
@@ -558,11 +570,11 @@ export default defineSubgraph(() => ({
         expect(expectReopens(s, storage).map(item => item.id)).toEqual(expected.ui.order);
         expect(s.doc.value).toEqual({ ...expected, revision: s.doc.value.revision });
       }
-      for (const expected of [withGain, moved, start]) {
+      for (const expected of [both, first, start]) {
         s.undo();
         check(expected);
       }
-      for (const expected of [moved, withGain, end]) {
+      for (const expected of [first, both, end]) {
         s.redo();
         check(expected);
       }
