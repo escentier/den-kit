@@ -106,7 +106,7 @@ export async function sendFeedback(account: Client, feedback: FeedbackToSend): P
   const refused = refusal(feedback);
   if (refused) throw refused;
   const { text, diagnostics, files, progress, signal } = feedback;
-  // The service counts the diagnostics as it stores them: JSON in UTF-8.
+  // The limit counts the diagnostics as JSON in UTF-8.
   const json = JSON.stringify(diagnostics);
   if (new TextEncoder().encode(json).byteLength > FEEDBACK_LIMITS.diagnosticsBytes)
     throw new FeedbackError(413);

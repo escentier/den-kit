@@ -1,5 +1,5 @@
 // v4 boots with a work's storage key. It must never send a license key or
-// fall back to the old authorization handshake, even after a failure.
+// fall back to another authorization handshake, even after a failure.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   bootBrowserPod,
