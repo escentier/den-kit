@@ -288,11 +288,12 @@ describe('a BrowserPod disk that makes its writes after sync', () => {
   /** The image of a home's disk: the pod's scripts in it, once the worker has written them. */
   function disk(home: string, keepsUp: () => boolean) {
     const reads = { busy: 0, behind: 0 };
+    let files: Uint8Array[] = [];
     const image = {
       async getFile() {
         const run = join(home, '.den-kit', 'run');
-        const files = keepsUp() ? readdirSync(run).map(name => readFileSync(join(run, name))) : [];
-        if (!files.length) reads.behind++;
+        if (keepsUp()) files = readdirSync(run).map(name => readFileSync(join(run, name)));
+        else reads.behind++;
         // Blocks of 1024 bytes, after more than one read's worth of other files.
         const blocks = files.map(bytes => {
           const block = new Uint8Array(Math.ceil(bytes.length / 1024) * 1024);

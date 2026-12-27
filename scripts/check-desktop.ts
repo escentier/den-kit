@@ -230,7 +230,7 @@ app.process().stderr?.on('data', data => {
   if (/Uncaught|ERR_FAILED/.test(line)) errors.push(line.slice(0, 1000));
 });
 async function reopen() {
-  await app.close();
+  await closeWindow();
   app = await launch();
   app.process().stderr?.on('data', data => {
     const line = String(data);
@@ -513,6 +513,7 @@ async function checkDesktop() {
       'edit',
     ])
       assert.ok(passed.includes(id), `Missing successful project check: ${id}`);
+    const recoveryMarker = randomUUID();
     const previewBeforeReopen = await page.evaluate(async marker => {
       const k = (window as unknown as { __kit: import('../src/editor/session.ts').KitSession })
         .__kit;
@@ -542,10 +543,10 @@ async function checkDesktop() {
         fix: 'Close and reopen den-kit, then try again.',
       };
       return before;
-    }, diskMarker);
+    }, recoveryMarker);
     console.log(JSON.stringify({ recoveryMarkerBeforeClose: previewBeforeReopen.disk }));
     assert.equal(previewBeforeReopen.disk.exitCode, 0);
-    assert.equal(previewBeforeReopen.disk.output, diskMarker);
+    assert.equal(previewBeforeReopen.disk.output, recoveryMarker);
     assert.equal(await page.locator('[data-testid=pod-start]').count(), 0);
     assert.match(
       await page.locator('[data-testid=pod-fix]').innerText(),
@@ -583,7 +584,7 @@ async function checkDesktop() {
             entry.command === 'npm install' && entry.output.includes('packages are up to date'),
         ),
       };
-    }, diskMarker);
+    }, recoveryMarker);
     console.log(
       JSON.stringify({
         recoveryAfterReopen: {
