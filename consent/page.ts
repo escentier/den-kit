@@ -32,6 +32,7 @@ import {
   allowsUsageAtStartup,
   answered,
   attempting,
+  holdOff,
   inForce,
   interrupted,
   nothingKept,
@@ -335,6 +336,8 @@ export function pageConsent(parts: ConsentParts): PageConsent {
     session++;
     unread = false;
     void change(signedOut(kept, env), false);
+    // Even an unchanged signed-out state can have a deletion waiting on this lookup.
+    tend();
   }
 
   /** A session can change between any two requests, including a read and its write. */
@@ -516,14 +519,16 @@ export function pageConsent(parts: ConsentParts): PageConsent {
   const firstLook = () =>
     (first ??= (async () => {
       if (base && !kept.account && !identifying) {
-        const asked = session;
-        const checking = check;
+        const lookup = Symbol();
+        identifying = lookup;
         try {
           const { signedIn } = await base.state();
           // den-kit may have seen the person sign in or out meanwhile, which is newer.
-          if (signedIn && asked === session && checking === check) seenIn();
+          if (signedIn && identifying === lookup) seenIn();
         } catch {
           /* not known: the device's answer stays in force, and den-kit asks while there is none */
+        } finally {
+          if (identifying === lookup) identifying = null;
         }
       }
       tend();
@@ -577,12 +582,19 @@ export function pageConsent(parts: ConsentParts): PageConsent {
     const before = kept;
     const savingIn = session;
     const edit = choice ? (edited ?? 'answer') : 'apply';
-    await write(answered(before, given, once, before, edit));
-    void change(
-      before.account && savingIn !== session
-        ? interrupted(kept, given, once)
-        : answered(kept, given, once, before, edit),
-    );
+    const local =
+      identifying && !before.account
+        ? DATA_KINDS.filter(
+            kind => before.device?.[kind] && !given[kind] && (!edited || edited === kind),
+          )
+        : [];
+    function saved(current: Kept) {
+      if (local.length) return holdOff(current, local, once);
+      if (before.account && savingIn !== session) return interrupted(current, given, once);
+      return answered(current, given, once, before, edit);
+    }
+    await write(saved(before));
+    void change(saved(kept));
     tend(true);
   }
 

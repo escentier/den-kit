@@ -175,6 +175,30 @@ describe('with an account', () => {
     });
   });
 
+  for (const saved of [false, true])
+    it(`restores an untouched permission from the account when a saved patch has a stale no (${saved ? 'lost reply' : 'same revision'})`, () => {
+      const mine = { ...yes, crashes: false };
+      const kept: Kept = {
+        ...nothingKept(),
+        device: no,
+        account: {
+          is: 'unsent',
+          answer: no,
+          updatedAt: 1,
+          edited: ['crashes'],
+          turnedOff: ['crashes'],
+          attempt: { id: id(42), answer: mine },
+        },
+      };
+      const next = saved
+        ? accountSays(kept, mine, env(), 2, id(42))
+        : accountSays(kept, yes, env(), 1);
+      expect(next.account).toMatchObject({ is: saved ? 'read' : 'unsent', answer: mine });
+      expect(stateOf(next)).toMatchObject({ usage: { install: id(1) }, untold: ['usage'] });
+      expect(next.forgetting).toEqual([]);
+      reread(next);
+    });
+
   it('asks again when the account answered an earlier question', () => {
     const e = env();
     const older = { ...yes, version: CONSENT_VERSION - 1 };

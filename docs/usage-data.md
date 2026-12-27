@@ -203,14 +203,17 @@ already sent.
 | Account confirmed                                                        | What the account allows, except anything kept off on this device from an unidentified account.                                        |
 | An edit is waiting to be saved to the account                            | A new opt-out takes effect here as soon as it is saved on this device. An account-only permission still requires a confirmed account. |
 
-If an earlier version saved an unsent choice without identifying the account, den-kit
-keeps those opt-outs on this device until you turn the switch back on yourself.
+If this device has no account on file and you turn a switch off while den-kit
+checks whether you are signed in, it stays off here until you turn it on yourself.
+This also applies to opt-outs saved by an earlier version without identifying the account.
 Checking another account or copying the device's answer to an empty account cannot
 lift them. **Settings** → **Data** shows which switches are off only here when the
 current account still allows them. Choose **Turn off for my account** to
 apply those choices to the current account without turning anything on. Settings shows
 when a change is still waiting for the account to confirm it.
 
+If the service cannot identify the account, its answer can restrict sending here.
+den-kit does not use that reply to change a pending edit or request deletion.
 If a change cannot reach the account, den-kit tries again. It checks whether the account
 has changed before saving a pending answer. If it has, den-kit keeps each kind turned off
 in either answer at that check. A later change on another device can still turn it on.

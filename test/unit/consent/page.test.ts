@@ -49,6 +49,22 @@ function device(initial: Record<string, string> = {}) {
   return { ...store, time, api, open, kept, waiting };
 }
 
+/** Delay the identity reply without delaying the subsequent consent read. */
+function holdIdentity(api: ReturnType<typeof service>) {
+  const state = api.account.state;
+  let resume!: () => void;
+  const paused = new Promise<void>(resolve => (resume = resolve));
+  api.account.state = async () => {
+    const reply = await state();
+    await paused;
+    return reply;
+  };
+  return () => {
+    api.account.state = state;
+    resume();
+  };
+}
+
 /** Holds consent writes until the test lets the host finish saving them. */
 function pauseWrites(storage: ReturnType<typeof memory>['storage']) {
   let resume!: () => void;
@@ -290,6 +306,27 @@ describe('usage data on a device where nobody is signed in', () => {
     await time.advance(SEND.afterMs);
     expect(api.batches().map(batch => batch.body.records)).toEqual([[record(0)]]);
     expect(api.state.forgotten).toEqual([]);
+  });
+
+  it('resumes deletion after Settings confirms nobody is signed in, retrying a failed request', async () => {
+    const { open, api, time, kept } = device();
+    const { account, consent } = open();
+    await consent.set(yes);
+    await settle();
+    const release = holdIdentity(api);
+    const lookup = account.state();
+    await consent.set({ ...yes, usage: false }, 'usage');
+    await settle();
+    expect(kept().forgetting).toEqual([id(1)]);
+    api.state.answer = request => (request.path === '/v1/usage/forget' ? api.json(503, {}) : null);
+    release();
+    expect(await lookup).toMatchObject({ signedIn: false });
+    await settle();
+    expect(api.to('/v1/usage/forget')).toHaveLength(1);
+    api.state.answer = null;
+    await time.advance(WAIT.retryMs);
+    expect(api.state.forgotten).toEqual([id(1)]);
+    expect(kept().forgetting).toEqual([]);
   });
 
   it('asks again for a deletion that failed, later and the next time den-kit opens', async () => {
@@ -735,6 +772,82 @@ describe('with an account', () => {
       expect(await page.consent.run()).toBeNull();
       expect(page.crashes).toEqual([false]);
     });
+
+    for (const recovery of ['retry', 'restart'] as const)
+      it(`leaves ${other} alone after an unscoped no during a ${kind} edit and ${recovery}`, async () => {
+        const { open, api, time, kept } = device();
+        const page = open();
+        await page.consent.set(yes);
+        api.state.signedIn = true;
+        api.state.consent = answer(true, true);
+        await page.account.state();
+        await settle();
+        const revision = api.state.updatedAt;
+        api.state.answer = request =>
+          request.path === '/v1/consent'
+            ? new Response(JSON.stringify({ consent: { ...no, updated_at: 7 } }))
+            : null;
+        const choice = { ...api.state.consent, [kind]: false };
+        await page.consent.set(choice, kind);
+        await settle();
+        expect(api.to('/v1/consent', 'PUT')).toEqual([]);
+        expect(await page.consent.state()).toMatchObject({ usage: null, crashes: false });
+        expect(kept().account).toMatchObject({
+          answer: choice,
+          updatedAt: revision,
+          edited: [kind],
+        });
+        api.state.answer = null;
+        const next = recovery === 'restart' ? open() : page;
+        if (recovery === 'retry') await time.advance(WAIT.retryMs);
+        else await next.consent.state();
+        await settle();
+        expect(api.state.consent).toEqual(choice);
+        expect(api.to('/v1/consent', 'PUT').map(request => request.body.consent)).toEqual([choice]);
+        expect(!!(await next.consent.run())).toBe(choice.usage);
+        expect(next.crashes.at(-1)).toBe(choice.crashes);
+        if (choice.usage) expect(api.state.forgotten).toEqual([]);
+      });
+
+    for (const lookup of ['startup', 'Settings'] as const)
+      for (const timing of ['during save', 'after save'] as const)
+        it(`keeps a fresh ${kind} no local when the first ${lookup} identity reply comes ${timing}`, async () => {
+          const { open, api, storage } = device();
+          let page = open();
+          await page.consent.set(yes);
+          await settle();
+          api.state.signedIn = true;
+          api.state.consent = answer(true, true);
+          const release = holdIdentity(api);
+          if (lookup === 'startup') page = open();
+          const checking = lookup === 'startup' ? page.consent.state() : page.account.state();
+          await settle();
+          const resume = timing === 'during save' ? pauseWrites(storage) : null;
+          const saving = page.consent.set({ ...yes, [kind]: false }, kind);
+          await settle();
+          release();
+          await checking;
+          await settle();
+          resume?.();
+          await saving;
+          await settle();
+          const expected = { localOff: [kind], untold: [], crashes: kind !== 'crashes' };
+          expect(await page.consent.state()).toMatchObject(expected);
+          expect(!!(await page.consent.run())).toBe(kind !== 'usage');
+          const next = open();
+          await next.consent.state();
+          await settle();
+          expect(await next.consent.state()).toMatchObject(expected);
+          expect(!!(await next.consent.run())).toBe(kind !== 'usage');
+          expect(api.to('/v1/consent', 'PUT')).toEqual([]);
+          expect(api.state.consent).toEqual(answer(true, true));
+          await next.consent.set(yes, kind);
+          await settle();
+          expect(await next.consent.state()).toMatchObject({
+            crashes: true,
+            usage: { install: expect.any(String) },
+          });
+        });
 
     it(`keeps the scope and pending ${kind} no across a read from an earlier service`, async () => {
       const { open, api, kept } = device();

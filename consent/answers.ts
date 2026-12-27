@@ -74,7 +74,7 @@ export interface Kept {
   account: OfAccount | null;
   /** The service's opaque comparison value for this account on this device. */
   accountScope?: string;
-  /** Local opt-outs from a pending answer whose account could not be identified.
+  /** Local opt-outs made without knowing which account they belong to.
    * Only the person's own edit can lift one. No account response can do so. */
   heldOff?: DataKind[];
   /** The install usage data is sent as. Set while the answer in force allows usage data, and only then. */
@@ -408,6 +408,24 @@ export function told(kept: Kept, seen: ConsentState): Kept {
     : { ...kept, untold, unconfirmed };
 }
 
+/** The person turned a switch off before sign-in was known. The check may
+ * finish during storage, but the edit still belongs only to this device. */
+export function holdOff(kept: Kept, kinds: DataKind[], env: Env): Kept {
+  const device = kept.device && { ...kept.device };
+  if (device) for (const kind of kinds) device[kind] = false;
+  const next = settle(
+    {
+      ...kept,
+      device,
+      heldOff: DATA_KINDS.filter(kind => kinds.includes(kind) || kept.heldOff?.includes(kind)),
+      untold: kept.untold.filter(kind => !kinds.includes(kind)),
+    },
+    'settings',
+    env,
+  );
+  return kinds.includes('usage') ? forgetSent(next) : next;
+}
+
 /** The person is seen to be signed in. Their account's answer is not known yet, so the device's stays in force. */
 export function signedIn(kept: Kept): Kept {
   return kept.account ? kept : { ...kept, account: { is: 'unknown' } };
@@ -430,31 +448,29 @@ export function accountSays(
   let is: 'read' | 'unsent' = 'read';
   let unconfirmed = kept.unconfirmed;
   if (kept.account.is === 'unsent') {
+    if (!usable(answer)) return { ...kept, account: { ...kept.account, updatedAt } };
     // A successful write can lose its reply. Only its own ID and answer confirm that write.
     const { attempt } = kept.account;
-    if (
-      attempt &&
-      writeId === attempt.id &&
-      updatedAt !== null &&
-      usable(answer) &&
-      sameAnswer(attempt.answer, answer)
-    )
-      return accountHas(kept, answer, updatedAt);
-    // Only replay the edit unchanged if the service still has the answer it was made against.
-    if (updatedAt !== null && kept.account.updatedAt === updatedAt) return kept;
-    if (!usable(answer)) return { ...kept, account: { ...kept.account, updatedAt } };
+    const acknowledged =
+      attempt && writeId === attempt.id && updatedAt !== null && sameAnswer(attempt.answer, answer);
+    // Even at the same revision, a saved patch only speaks for the edited
+    // switches. The service supplies the rest, including after a rollback.
+    const unchanged = updatedAt !== null && kept.account.updatedAt === updatedAt;
     const pending = kept.account.answer;
-    const merged = both(pending, answer);
-    // Until the first account read, an untouched switch only describes this
-    // device. The service remains authoritative for that switch.
+    const merged = unchanged || acknowledged ? { ...pending } : both(pending, answer);
     if (kept.account.edited)
       for (const kind of DATA_KINDS)
         if (!kept.account.edited.includes(kind)) merged[kind] = answer[kind];
+    if (sameAnswer(merged, pending)) {
+      if (acknowledged) return accountHas(kept, answer, updatedAt);
+      if (unchanged) return kept;
+    }
     if (attempt && DATA_KINDS.some(kind => !attempt.answer[kind] && pending[kind] && !merged[kind]))
       unconfirmed = true;
     // An explicit no advances the revision even when it matches the service. A yes
     // queued against that older revision must not undo the person's later choice.
-    if (kept.account.turnedOff?.length || !sameAnswer(merged, answer)) {
+    const resend = acknowledged ? attempt.superseded : unchanged || kept.account.turnedOff?.length;
+    if (resend || !sameAnswer(merged, answer)) {
       is = 'unsent';
       answer = merged;
     }
@@ -492,21 +508,12 @@ export function accountSays(
   return active?.usage ? followed : forgetSent(followed);
 }
 
-/** A service without an account check can relay a no. It cannot grant a new
- * permission, confirm a write or change which account an edit belongs to. */
+/** An unidentified account can restrict the device during a check. It cannot
+ * edit a scoped answer, decide a pending write or request a deletion. */
 export function withoutScope(kept: Kept, answer: Answer | null, env: Env): Kept {
   if (!usable(answer)) return kept;
-  const current = kept.account;
-  const account =
-    current && current.is !== 'unknown'
-      ? { ...current, answer: both(current.answer, answer) }
-      : current;
   const device = keepOff(kept.device, answer);
-  const unconfirmed =
-    kept.unconfirmed ||
-    (current?.is === 'unsent' && DATA_KINDS.some(kind => current.answer[kind] && !answer[kind]));
-  const next = settle({ ...kept, account, device, unconfirmed }, 'account', env);
-  return answer.usage ? next : forgetSent(next);
+  return settle({ ...kept, device }, 'account', env);
 }
 
 /** Keep the last write until the service confirms it, even when an edit supersedes it offline. */
