@@ -139,17 +139,29 @@ function refuseFollowUp(sink: TurnSink) {
   });
 }
 const reconnect = 'Choose Reconnect AI in the AI panel.';
+const workerStopped = 'The AI process stopped.';
+
+type WorkerState =
+  | { is: 'ready'; retried: boolean }
+  | { is: 'recovering'; timer: ReturnType<typeof setTimeout> }
+  | { is: 'failed' };
+type LiveRuntime = {
+  is: 'open' | 'updating';
+  connection: 'settled' | 'changing';
+  worker: WorkerState;
+};
+type Lifecycle = LiveRuntime | { is: 'closed' };
 
 export class RuntimeHost implements AgentRuntime {
   private saved: RouteState;
   private readonly setup: HostSetup;
   private engine: Engine | null = null;
-  private failure = '';
-  private changing = false;
-  private closed = false;
-  private recovering?: ReturnType<typeof setTimeout>;
+  private lifecycle: Lifecycle = {
+    is: 'open',
+    connection: 'settled',
+    worker: { is: 'ready', retried: false },
+  };
   private refreshing?: AbortController;
-  private retried = false;
   private readonly active = new Map<string, ActiveTurn>();
   private readonly pending = new Map<Route, AbortController>();
   private readonly errors = new Map<Route, string>();
@@ -163,11 +175,34 @@ export class RuntimeHost implements AgentRuntime {
   private get worker() {
     return (this.engine ??= this.setup.engine());
   }
+  // A connection change or worker recovery can finish while an update is reserved.
+  // Canceling releases just that reservation. A stopped host stays closed.
+  private transition(next: Lifecycle['is'] | LiveRuntime['connection'] | WorkerState) {
+    const state = this.lifecycle;
+    if (state.is === 'closed') return;
+    if (next === 'open' || next === 'updating') {
+      this.lifecycle = { ...state, is: next };
+    } else if (next === 'changing' || next === 'settled') {
+      state.connection = next;
+    } else {
+      if (state.worker.is === 'recovering') clearTimeout(state.worker.timer);
+      if (next === 'closed') this.lifecycle = { is: 'closed' };
+      else state.worker = next;
+    }
+  }
+  private get settledWorker() {
+    const state = this.lifecycle;
+    return state.is === 'closed' || state.connection === 'changing' ? null : state.worker;
+  }
+  private get busy() {
+    return this.active.size > 0 || !this.settledWorker || this.pending.size > 0;
+  }
   get status(): RuntimeStatus {
     if (this.pending.size)
       return { state: 'setup', fix: 'Finish or cancel connection setup in Settings first.' };
-    if (this.changing) return { state: 'starting' };
-    if (this.failure) return { state: 'error', detail: this.failure, fix: reconnect };
+    const worker = this.settledWorker;
+    if (!worker) return { state: 'starting' };
+    if (worker.is !== 'ready') return { state: 'error', detail: workerStopped, fix: reconnect };
     const id = this.saved.using;
     const fix = id && this.renew.get(id);
     if (fix) return { state: 'setup', fix };
@@ -215,7 +250,7 @@ export class RuntimeHost implements AgentRuntime {
   /** Choosing a model or a way waits only for setup: a running turn keeps the settings it started with. */
   private settled() {
     if (this.pending.size) throw Error('Finish or cancel connection setup first.');
-    if (this.changing || this.closed) throw Error('Wait for the current request.');
+    if (!this.settledWorker) throw Error('Wait for the current request.');
   }
   ways() {
     return {
@@ -244,7 +279,7 @@ export class RuntimeHost implements AgentRuntime {
       ? {
           settings: way.settings,
           models: modelList(id, way),
-          aiBusy: this.active.size > 0 || this.changing || this.pending.size > 0,
+          aiBusy: this.busy,
           runtime: this.status,
         }
       : null;
@@ -267,7 +302,7 @@ export class RuntimeHost implements AgentRuntime {
   readonly access: AIAccess = {
     info: async () => ({
       ...this.ways(),
-      aiBusy: this.active.size > 0 || this.changing || this.pending.size > 0,
+      aiBusy: this.busy,
     }),
     turnOn: async key => {
       this.idle();
@@ -280,7 +315,7 @@ export class RuntimeHost implements AgentRuntime {
       void this.setup
         .enable(id, control.signal)
         .then(row => {
-          if (!row || control.signal.aborted || this.closed) return;
+          if (!row || control.signal.aborted || this.lifecycle.is === 'closed') return;
           const models = offeredModels({ route: id, catalog: row.catalog });
           const settings = settingsAfterSetup(models, this.saved.enabled[id]?.settings);
           this.commit({
@@ -336,7 +371,7 @@ export class RuntimeHost implements AgentRuntime {
             const current = this.saved.enabled[id];
             if (
               !models.length ||
-              this.closed ||
+              this.lifecycle.is === 'closed' ||
               !current ||
               current.owner !== way.owner ||
               current.sealed !== way.sealed ||
@@ -368,7 +403,7 @@ export class RuntimeHost implements AgentRuntime {
     const id = route(key);
     const way = this.saved.enabled[id];
     if (!way) return;
-    this.changing = true;
+    this.transition('changing');
     this.update();
     try {
       await this.setup.remove?.(id, way);
@@ -380,7 +415,7 @@ export class RuntimeHost implements AgentRuntime {
       this.renew.delete(id);
       if (id === 'plan') this.rateLimit = null;
     } finally {
-      this.changing = false;
+      this.transition('settled');
       this.update();
     }
   }
@@ -397,16 +432,26 @@ export class RuntimeHost implements AgentRuntime {
     return { turn, credential };
   }
 
-  // Reserve shutdown before saving the renderer so another window cannot start a turn.
+  // Block new turns while the editor finishes saving. Canceling must leave AI available.
   prepareForUpdate() {
     if (this.active.size) throw Error('Finish the current AI request before restarting.');
-    this.closed = true;
-    clearTimeout(this.recovering);
+    if (this.lifecycle.is !== 'open') throw Error('Wait for the current request.');
+    this.transition('updating');
+    const reservation = this.lifecycle;
+    return () => {
+      if (this.lifecycle === reservation) this.transition('open');
+    };
   }
   startTurn(request: TurnRequest, sink: TurnSink) {
     const id = this.saved.using,
       way = id && this.saved.enabled[id];
-    if (!id || !way || this.closed || this.changing || this.pending.size || this.failure)
+    if (
+      !id ||
+      !way ||
+      this.lifecycle.is !== 'open' ||
+      this.pending.size ||
+      this.settledWorker?.is !== 'ready'
+    )
       throw Error('Choose a connection first.');
     if (this.renew.has(id)) throw Error('Renew this connection first.');
     if (this.active.size >= MAX_PARENT_TURNS) {
@@ -430,7 +475,7 @@ export class RuntimeHost implements AgentRuntime {
           if (event.status === 'failed' && event.error.code === 'auth')
             this.renew.set(id, this.setup.setupHint ?? event.error.fix ?? event.error.message);
           this.active.delete(request.id);
-          if (event.status === 'completed') this.retried = false;
+          if (event.status === 'completed') this.transition({ is: 'ready', retried: false });
           for (const follow of current.waiting ?? []) refuseFollowUp(follow.sink);
           this.update();
         }
@@ -495,7 +540,7 @@ export class RuntimeHost implements AgentRuntime {
   // Editors refresh history on status changes, including a worker failure.
   // Only recovery or an explicit reconnect may relaunch it after a crash.
   private get historyWorker() {
-    return this.closed || this.changing || this.failure ? null : this.worker;
+    return this.settledWorker?.is === 'ready' ? this.worker : null;
   }
   async conversation(id: string) {
     return this.historyWorker?.conversation(id) ?? null;
@@ -507,7 +552,21 @@ export class RuntimeHost implements AgentRuntime {
   }
   crashed() {
     this.engine = null;
-    this.failure = 'The AI process stopped.';
+    if (this.lifecycle.is === 'closed') return;
+    const { worker } = this.lifecycle;
+    // A broken installation must not relaunch forever. A completed request earns another attempt.
+    if (worker.is === 'ready' && !worker.retried) {
+      const timer = setTimeout(() => {
+        try {
+          void this.worker;
+          this.transition({ is: 'ready', retried: true });
+        } catch {
+          this.transition({ is: 'failed' });
+        }
+        this.update();
+      }, 2000);
+      this.transition({ is: 'recovering', timer });
+    } else if (worker.is !== 'recovering') this.transition({ is: 'failed' });
     for (const [id, turn] of this.active) {
       this.active.delete(id);
       for (const follow of turn.waiting ?? []) refuseFollowUp(follow.sink);
@@ -515,46 +574,31 @@ export class RuntimeHost implements AgentRuntime {
         kind: 'done',
         status: 'failed',
         ms: 0,
-        error: { message: this.failure, fix: reconnect },
+        error: { message: workerStopped, fix: reconnect },
       });
-    }
-    // A broken installation must not relaunch forever. A completed request earns another attempt.
-    if (!this.closed && !this.retried) {
-      this.retried = true;
-      this.recovering = setTimeout(() => {
-        try {
-          void this.worker;
-          this.failure = '';
-        } catch {
-          // The manual reconnect action remains available.
-        }
-        this.update();
-      }, 2000);
     }
     this.update();
   }
   async restart() {
     this.idle();
-    clearTimeout(this.recovering);
-    this.retried = false;
-    this.changing = true;
+    if (this.settledWorker?.is === 'recovering') this.transition({ is: 'failed' });
+    this.transition('changing');
     this.update();
     try {
       await this.engine?.close();
       this.engine = null;
       if (this.setup.reload) this.saved = await this.setup.reload();
-      if (this.closed) return;
+      if (this.lifecycle.is === 'closed') return;
       void this.worker;
-      this.failure = '';
+      this.transition({ is: 'ready', retried: false });
     } finally {
-      this.changing = false;
+      this.transition('settled');
       this.update();
     }
   }
   async stop() {
-    this.closed = true;
+    this.transition('closed');
     this.refreshing?.abort();
-    clearTimeout(this.recovering);
     for (const p of this.pending.values()) p.abort();
     for (const id of this.active.keys()) this.stopTurn(id);
     await this.engine?.close();

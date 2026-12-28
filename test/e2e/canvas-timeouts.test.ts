@@ -2,6 +2,7 @@
 // The UI editor keeps the reason the work stopped.
 import assert from 'node:assert/strict';
 import { after, before, it } from 'node:test';
+import type { CanvasRunner } from '../../src/screen/canvas-runtime.ts';
 import { openKit, startHarness, type Harness } from './harness.ts';
 
 let h: Harness;
@@ -97,4 +98,55 @@ it('shows the load timeout and the frame timeout separately in the UI editor', a
   assert.ok(Date.now() - started >= 10000);
   assert.equal(await loadError.innerText(), 'Stopped: the code took longer than 10 s to load.');
   await page.close();
+});
+
+it('counts time spent drawing even when the page is busy, and ignores time waiting for the page', async () => {
+  const { page } = await openKit(h);
+  try {
+    await page.getByTestId('view-ui').click();
+    await page.evaluate(() => {
+      const code = `export default {
+        pointer() {},
+        draw(ctx, f) {
+          if (f.props.delay === undefined) return;
+          if (f.state.finished === f.props.delay) return f.cursor('crosshair');
+          const end = performance.now() + f.props.delay;
+          while (performance.now() < end) {}
+          f.state.finished = f.props.delay;
+        },
+      };`;
+      window.__kit.commit([
+        {
+          op: 'addElement',
+          element: { id: 'timer', kind: 'canvas', code, rect: { x: 10, y: 10, w: 100, h: 80 } },
+        },
+      ]);
+    });
+    const box = page.locator('[data-element=timer] [data-canvas-state]');
+    await box.and(page.locator('[data-canvas-state=drawn]')).waitFor();
+    const pause = (delay: number) =>
+      box.locator('canvas').evaluate(async (canvas, delay) => {
+        const { CANVAS_RUNNERS } = await import('/src/screen/canvas-runtime.ts' as string);
+        const runner: CanvasRunner = CANVAS_RUNNERS.get(canvas);
+        const frame = runner.frame.bind(runner);
+        runner.setProps({ delay });
+        runner.frame = data => {
+          if (!frame(data)) return false;
+          runner.frame = frame;
+          // Check the deadline in this same task, before Chromium can deliver the worker's reply.
+          const end = performance.now() + 2200;
+          while (performance.now() < end) {}
+          frame(data);
+          return true;
+        };
+      }, delay);
+    await pause(0);
+    await box.and(page.locator('[style*="crosshair"], [data-canvas-error]')).waitFor();
+    assert.equal(await box.getAttribute('data-canvas-state'), 'drawn', await box.innerText());
+    await pause(1700);
+    await box.getByTestId('canvas-error').waitFor({ timeout: 6000 });
+    assert.match(await box.innerText(), /one frame took longer than 1\.5 s/);
+  } finally {
+    await page.close();
+  }
 });

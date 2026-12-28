@@ -35,8 +35,26 @@ export interface CanvasEvents {
 
 /** Time allowed to start the worker and load the code, including a reload. */
 export const CANVAS_LOAD_TIMEOUT_MS = 10_000;
-/** Time allowed without a completed draw or mouse handler after loading. */
+/** Time allowed for one draw or mouse handler. */
 export const CANVAS_TIMEOUT_MS = 1500;
+// A resumed page can run animation frames before it delivers queued worker messages.
+const REPLY_GRACE_MS = 100;
+
+type Task =
+  | { is: 'loading'; loadId: number; pointer: number | null }
+  | { is: 'drawing'; pointer: number | null }
+  | { is: 'handling'; pointer: number };
+type Busy = Task & { worker: Worker; deadline: number | 'checking' };
+type State = { is: 'idle'; worker: Worker } | Busy;
+
+function waiting(worker: Worker, task: Task): Busy {
+  const limit = task.is === 'loading' ? CANVAS_LOAD_TIMEOUT_MS : CANVAS_TIMEOUT_MS;
+  return { worker, ...task, deadline: performance.now() + limit };
+}
+
+function afterLoadOrDraw({ worker, pointer }: Busy): State {
+  return pointer === null ? { worker, is: 'idle' } : waiting(worker, { is: 'handling', pointer });
+}
 
 interface QueuedPointer {
   seq: number;
@@ -46,13 +64,8 @@ interface QueuedPointer {
 }
 
 export class CanvasRunner {
-  private worker: Worker | null = null;
-  private phase: 'loading' | 'drawing' | 'idle' = 'loading';
-  private loadId = 0;
-  private since = 0;
-  private dead = false;
+  private state: State | null;
   private seq = 0;
-  private sentPointer: number | null = null;
   private readonly pointers: QueuedPointer[] = [];
   private lastPointerBeforeFrame = 0;
   private readonly snapshots = new Map<number, (blob: Blob | null) => void>();
@@ -67,33 +80,42 @@ export class CanvasRunner {
   ) {
     this.on = on;
     const offscreen = canvas.transferControlToOffscreen();
-    this.worker = new CanvasWorker();
-    this.worker.onmessage = (e: MessageEvent) => {
-      if (this.dead) return; // stopped: what it still had on the way is not this canvas's any more
+    const worker = new CanvasWorker();
+    this.state = waiting(worker, { is: 'loading', loadId: 0, pointer: null });
+    worker.onmessage = (e: MessageEvent) => {
+      const state = this.state;
+      if (!state) return; // stopped: what it still had on the way is not this canvas's any more
       const m = e.data;
-      if (m.type === 'loaded' && m.loadId === this.loadId && this.phase === 'loading') {
-        this.phase = 'idle';
-        this.since = performance.now();
+      if (m.type === 'loaded' && state.is === 'loading' && m.loadId === state.loadId) {
+        this.state = afterLoadOrDraw(state);
         this.on.status({ error: null });
         this.on.loaded?.(!!m.interactive);
-      } else if (m.type === 'drawn' && this.phase === 'drawing') {
-        this.phase = 'idle';
-        this.since = performance.now();
+      } else if (m.type === 'drawn' && state.is === 'drawing') {
+        if (m.elapsedMs > CANVAS_TIMEOUT_MS) return this.timeout();
+        this.state = afterLoadOrDraw(state);
         // Service input already waiting at the end of this draw before starting another.
         // Later input can keep arriving without starving the next frame.
         this.lastPointerBeforeFrame = this.pointers.at(-1)?.seq ?? 0;
         this.on.drawn?.();
       } else if (m.type === 'error') {
         if (m.loadId !== undefined) {
-          if (m.loadId !== this.loadId) return;
-          this.phase = 'idle';
+          if (state.is !== 'loading' || m.loadId !== state.loadId) return;
+          this.state = afterLoadOrDraw(state);
         }
         this.on.status(canvasError(m.message, m.line));
       } else if (m.type === 'set') this.on.set?.(String(m.id), m.values, Number(m.write));
       else if (m.type === 'cursor') this.on.cursor?.(String(m.cursor));
-      else if (m.type === 'handled' && this.sentPointer !== null && m.seq === this.sentPointer) {
-        this.sentPointer = null;
-        if (this.phase !== 'loading') this.since = performance.now();
+      else if (
+        m.type === 'handled' &&
+        state.is !== 'idle' &&
+        state.pointer !== null &&
+        m.seq === state.pointer
+      ) {
+        if (m.elapsedMs > CANVAS_TIMEOUT_MS) return this.timeout();
+        if (state.is === 'loading') state.pointer = null;
+        else if (state.is === 'drawing')
+          this.state = waiting(worker, { is: 'drawing', pointer: null });
+        else this.state = { worker, is: 'idle' };
         this.on.handled?.(m.seq);
         this.sendNextPointer();
       } else if (m.type === 'snapshot') {
@@ -102,35 +124,33 @@ export class CanvasRunner {
         done?.(m.blob instanceof Blob ? m.blob : null);
       }
     };
-    this.worker.onerror = e => {
+    worker.onerror = e => {
       e.preventDefault();
-      if (!this.dead) this.on.status(canvasError(e.message || 'The canvas crashed.'));
+      if (this.state) this.on.status(canvasError(e.message || 'The canvas crashed.'));
     };
-    this.since = performance.now();
-    this.worker.postMessage(
-      { type: 'init', canvas: offscreen, code, props, ...size, loadId: this.loadId },
-      [offscreen],
-    );
+    worker.postMessage({ type: 'init', canvas: offscreen, code, props, ...size, loadId: 0 }, [
+      offscreen,
+    ]);
   }
 
   setCode(code: string, props: Record<string, unknown>) {
-    if (this.dead) return;
+    if (!this.state) return;
+    const { worker } = this.state;
+    const loadId = ++this.seq;
     this.pointers.length = 0;
-    this.sentPointer = null;
-    this.phase = 'loading';
-    this.since = performance.now();
-    this.worker?.postMessage({ type: 'code', code, props, loadId: ++this.loadId });
+    this.state = waiting(worker, { is: 'loading', loadId, pointer: null });
+    worker.postMessage({ type: 'code', code, props, loadId });
   }
   setProps(props: Record<string, unknown>) {
-    this.worker?.postMessage({ type: 'props', props });
+    this.state?.worker.postMessage({ type: 'props', props });
   }
   resize(size: { w: number; h: number; ratio: number }) {
-    this.worker?.postMessage({ type: 'resize', ...size });
+    this.state?.worker.postMessage({ type: 'resize', ...size });
   }
 
   /** Queue a mouse event; a delivered event is acknowledged by its sequence number. */
   pointer(event: CanvasPointerEvent, state: CanvasPointer, controls: () => CanvasControls): number {
-    if (this.dead || !this.worker) return -1;
+    if (!this.state) return -1;
     const seq = ++this.seq;
     const last = this.pointers.at(-1);
     if (event.type === 'move' && last?.event.type === 'move') {
@@ -144,12 +164,14 @@ export class CanvasRunner {
   }
 
   private sendNextPointer() {
-    if (this.sentPointer !== null || !this.worker) return;
+    const state = this.state;
+    if (!state || (state.is !== 'idle' && state.pointer !== null)) return;
     const next = this.pointers.shift();
     if (!next) return;
-    if (this.phase === 'idle') this.since = performance.now();
-    this.sentPointer = next.seq;
-    this.worker.postMessage({
+    if (state.is === 'idle')
+      this.state = waiting(state.worker, { is: 'handling', pointer: next.seq });
+    else state.pointer = next.seq;
+    state.worker.postMessage({
       type: 'pointer',
       seq: next.seq,
       event: next.event,
@@ -160,7 +182,8 @@ export class CanvasRunner {
 
   /** A PNG of what the canvas shows now (null when it is stopped or does not answer in time). */
   snapshot(timeoutMs = 1000): Promise<Blob | null> {
-    if (this.dead || !this.worker) return Promise.resolve(null);
+    if (!this.state) return Promise.resolve(null);
+    const { worker } = this.state;
     const seq = ++this.seq;
     return new Promise(resolve => {
       const timer = setTimeout(() => {
@@ -171,45 +194,54 @@ export class CanvasRunner {
         clearTimeout(timer);
         resolve(blob);
       });
-      this.worker!.postMessage({ type: 'snapshot', seq });
+      worker.postMessage({ type: 'snapshot', seq });
+    });
+  }
+
+  private timeout() {
+    const loading = this.state?.is === 'loading';
+    this.stop();
+    this.on.status({
+      error: loading
+        ? `Stopped: the code took longer than ${CANVAS_LOAD_TIMEOUT_MS / 1000} s to load.`
+        : `Stopped: one frame took longer than ${CANVAS_TIMEOUT_MS / 1000} s (an endless loop?). Fix the code and apply it again.`,
     });
   }
 
   /** Check the worker's deadline and send a frame when it is the frame's turn. */
   frame(data: () => CanvasFrame): boolean {
-    if (this.dead || !this.worker) return false;
-    const busy = this.phase !== 'idle' || this.sentPointer !== null;
-    if (busy) {
-      const loading = this.phase === 'loading';
-      const limit = loading ? CANVAS_LOAD_TIMEOUT_MS : CANVAS_TIMEOUT_MS;
-      if (performance.now() - this.since > limit) {
-        this.stop();
-        this.on.status({
-          error: loading
-            ? `Stopped: the code took longer than ${limit / 1000} s to load.`
-            : `Stopped: one frame took longer than ${CANVAS_TIMEOUT_MS / 1000} s (an endless loop?). Fix the code and apply it again.`,
-        });
+    const state = this.state;
+    if (!state) return false;
+    if (state.is !== 'idle') {
+      if (state.deadline === 'checking') return false;
+      if (performance.now() > state.deadline) {
+        // A reply reports the worker's own elapsed time. Only a missing reply needs this check.
+        state.deadline = 'checking';
+        setTimeout(() => {
+          if (this.state === state) this.timeout();
+        }, REPLY_GRACE_MS);
         return false;
       }
-      if (this.phase !== 'idle') return false;
+      if (state.is !== 'handling') return false;
     }
     const nextPointer = this.pointers[0];
     if (nextPointer && nextPointer.seq <= this.lastPointerBeforeFrame) return false;
     const f = data();
-    this.phase = 'drawing';
-    if (!busy) this.since = performance.now();
-    this.worker.postMessage({ type: 'frame', ...f }, [f.wave.buffer, f.spectrum.buffer]);
+    this.state =
+      state.is === 'handling'
+        ? { ...state, is: 'drawing' }
+        : waiting(state.worker, { is: 'drawing', pointer: null });
+    state.worker.postMessage({ type: 'frame', ...f }, [f.wave.buffer, f.spectrum.buffer]);
     return true;
   }
 
   get stopped() {
-    return this.dead;
+    return !this.state;
   }
   stop() {
-    this.dead = true;
+    this.state?.worker.terminate();
+    this.state = null;
     this.pointers.length = 0;
-    this.worker?.terminate();
-    this.worker = null;
     for (const done of this.snapshots.values()) done(null);
     this.snapshots.clear();
   }

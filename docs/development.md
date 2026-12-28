@@ -70,8 +70,9 @@ origins you pass to `answerPage`. For local previews, use `vp run dev`.
 
 ### Check sign-in locally
 
-With the account development service running on `http://localhost:5173`, run
-`vp run web:build`, `vp run desktop:build`, then `node --test test/accounts.test.ts`.
+This check needs an account service, which is not part of this repository. With one running
+on `http://localhost:5173`, run `vp run web:build`, `vp run desktop:build`, then
+`node --test test/accounts.test.ts`.
 The check uses the local test account, Chromium, Electron and a fresh profile, and sends
 feedback to the service from the browser build and from the app.
 The app needs a working OS keychain.
@@ -94,11 +95,11 @@ five variables at startup, and the desktop app reads them when it is built or la
 server gives its page the same values through `answerPage`.
 [usage-data.md](usage-data.md) lists what is sent.
 
-With the account development service running on `http://localhost:5173`, run
-`vp run web:build`, `vp run desktop:build`, then `node --test test/usage-data.test.ts`. The
-check answers the question in the browser editor and in the app, follows what the service
-takes and deletes, and turns crash reports off while a second window of the browser editor is
-open.
+With an account service running on `http://localhost:5173`, as
+[for sign-in](#check-sign-in-locally), run `vp run web:build`, `vp run desktop:build`, then
+`node --test test/usage-data.test.ts`. The check answers the question in the browser editor and
+in the app, follows what the service takes and deletes, and turns crash reports off while a
+second window of the browser editor is open.
 
 ## AI configuration
 
@@ -240,10 +241,11 @@ Run suites separately with `vp run test:unit`, `vp run test:integration`, and
 logic, integration tests run modules together in Node (compiling blocks, the local bridge,
 the pod, the desktop app's server), and e2e tests drive the editor in Chromium. Run one
 file with `vp test run <file>`, or `node --test <file>` for an e2e file. `vp run test:stories` runs the stories
-([Storybook](#storybook)). `vp run test:desktop` checks, in Electron, the works' sandbox
-(what a code part can reach, its frame, WebRTC, DNS prefetching and devices, and who
-gets a video of the window) and crash reports (what reaches Sentry with the person's yes, and
-that nothing does without it); CI runs it on macOS. Browser tests need Chromium; `CHROMIUM_PATH` can select an
+([Storybook](#storybook)). In Electron, `vp run test:desktop` checks saving and quitting,
+the works' sandbox (what a code part can reach, its frame, WebRTC, DNS prefetching and
+devices, and who gets a video of the window) and crash reports (what reaches Sentry with
+the person's yes, and that nothing does without it). CI runs it on macOS.
+Browser tests need Chromium. `CHROMIUM_PATH` can select an
 existing installation. On Linux, browser fixtures that require sandboxing prefer the
 installed Google Chrome when no browser path is configured. This lets the sandbox start
 on Ubuntu runners where Playwright’s downloaded headless shell cannot start it.

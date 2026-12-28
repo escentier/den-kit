@@ -38,6 +38,8 @@ upload. Check the file or the **Code** tab, then try again.
 - **Copy link** copies the address. **Open** lets you try it in your browser.
   Link previews use the work's name and a picture of its plugin screen. Code parts
   that the editor cannot display are missing from the picture.
+- **Show a “Made with den-kit” badge** puts a small link to den-kit's site in a corner over
+  your work. Clear it before or after you share: the link follows at once, without an update.
 - **Update share** replaces the version at the same address with your latest edits.
   Saving locally leaves the shared version alone.
 - **Stop sharing** removes the shared copy and disables the link. Sharing again
@@ -106,7 +108,10 @@ that supports tools before opening Settings.
 
 Ask AI to change the sound or design the plugin. It can write a Codebox, import
 a public asset or build a Code Part using a package such as Three.js. Changes in one
-request undo together. See [Custom code parts](#custom-code-parts) for project setup on both Windows and macOS.
+request usually undo together. If you publish or edit a knob for a parameter the AI
+just added to a Part and the request continues, Undo takes back the later AI edits
+first, then your edit, then the earlier edits that added the parameter.
+See [Custom code parts](#custom-code-parts) for project setup on both Windows and macOS.
 
 The desktop app's interface is in English, and it bundles only English localizations, so Electron's menus and dialogs also appear in English.
 
@@ -115,9 +120,10 @@ On Windows x64, download the `win-x64.exe` installer from
 The installer is unsigned, so Windows may warn you about an unknown publisher.
 
 Installed from a release, den-kit downloads new versions in the background and installs
-them the next time you quit, or when you choose **Restart now** in Settings. Your work is
-saved first. On macOS, updates install only when den-kit is in the Applications folder; anywhere
-else, the app offers to move itself there.
+them the next time you quit, or when you choose **Restart now** in Settings. den-kit saves
+first. If it cannot save all changes, cancel to keep working or export the work. On macOS,
+updates install only when den-kit is in the Applications folder. If you open it from
+another folder on your Mac, the app offers to move itself there.
 
 **Help** → **Licenses** shows den-kit's license and the licenses of the software it
 includes.
@@ -312,6 +318,10 @@ replaces your work. A work file carries the work and the contents of its files, 
 opens on another computer; use it for backups. It also carries the work's playable build
 when den-kit can make one. A file may hold at most 100 MB (a text file 1 MB), and a work
 at most 2,000 files and 500 MB together.
+
+In Code, choose **Keep** to put a file in the work. In a codebox or canvas, choose
+**Apply**. Until then, the app asks before discarding your edits on quit or restart.
+In a browser, cancel the browser’s leave prompt to keep editing.
 
 If den-kit cannot open the autosave, choose **Download autosave copy** on the start
 screen. You can also choose a date under **Patch → Export autosave copy**. Downloading

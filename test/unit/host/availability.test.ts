@@ -142,12 +142,23 @@ describe('recording', () => {
   it('leaves the mark off only for an account that may', () => {
     expect(availability('recordUnmarked', where(null))).toEqual({
       is: 'unavailable',
-      says: { reason: 'Unlimited' },
+      says: { reason: 'Not in your account' },
     });
     expect(availability('recordUnmarked', where(null, { account: EVERYONE_HAS }))).toEqual({
       is: 'available',
       unmarkedVideo: true,
     });
+  });
+});
+
+it('leaves the badge off a shared work only for an account that may', () => {
+  expect(availability('shareUnbadged', where(null))).toEqual({
+    is: 'unavailable',
+    says: { reason: 'Not in your account' },
+  });
+  expect(availability('shareUnbadged', where(null, { account: EVERYONE_HAS }))).toEqual({
+    is: 'available',
+    unbadgedShare: true,
   });
 });
 
