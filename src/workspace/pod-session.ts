@@ -153,6 +153,8 @@ const READY: PodStatus = { is: 'ready', message: 'Ready.' };
 const COMMAND_TIMEOUT = 120_000;
 const MAX_COMMAND_TIMEOUT = 600_000;
 const FLUSH_TIMEOUT = 5000;
+/** The longest that closing a pod waits for a slow disk after `sync`. */
+const SETTLE_TIMEOUT = 20_000;
 const LOG_LIMIT = 200;
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 /** git with an identity and no signing (the pod has no config of its own). */
@@ -170,6 +172,7 @@ const unstop = (reason: string) => reason.replace(/\.$/, '');
 /** A change the parts' pages are made of (sources, the page, static files): parts reload unless the project builder did it. */
 const shown = (path: string) =>
   path.startsWith('src/') || path.startsWith('public/') || path === 'index.html';
+class ProjectSyncFailed extends Error {}
 class ProjectRetryFailed extends PodUnavailable {
   constructor() {
     super('Code tools could not restart.', 'Close and reopen den-kit, then try again.');
@@ -275,24 +278,19 @@ export class PodSession {
   async flush(): Promise<void> {
     const host = this.host;
     if (!host || host.closed) return;
+    const failure = new ProjectSyncFailed('Project storage synchronization failed.');
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const result = await Promise.race([
-        host.run('sync', { cwd: host.home, timeoutMs: 2500 }).then(async r => {
-          if (host.settleMs) await new Promise(settled => setTimeout(settled, host.settleMs));
-          return r;
-        }),
+        host.run('sync', { cwd: host.home, timeoutMs: 2500 }),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error('Project storage synchronization failed.')),
-            FLUSH_TIMEOUT,
-          );
+          timer = setTimeout(() => reject(failure), FLUSH_TIMEOUT);
         }),
       ]);
-      if (result.exitCode !== 0 || result.timedOut)
-        throw new Error('Project storage synchronization failed.');
+      if (result.exitCode !== 0 || result.timedOut) throw failure;
+      if (host.settle) await withDeadline(SETTLE_TIMEOUT, () => host.settle!());
     } catch {
-      throw new Error('Project storage synchronization failed.');
+      throw failure;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
@@ -310,7 +308,8 @@ export class PodSession {
             const host = await this.switchWork();
             if (!this.otherWork()) return host;
           } catch (error) {
-            if (!this.otherWork()) throw error;
+            // Undo can return to this work while its disk settles. Its stopped builder still needs a retry.
+            if (!this.otherWork() && !(error instanceof ProjectSyncFailed)) throw error;
             // Another work was selected during boot. Shutdown errors must preserve that disk.
             if (!(error instanceof Error && error.message === 'Another work is open.')) {
               this.set({
@@ -342,8 +341,11 @@ export class PodSession {
     await this.queue;
     this.paused = this.builder;
     if (!this.host?.closed) await this.builder?.stop();
-    await this.flush();
-    this.paused = null;
+    try {
+      await this.flush();
+    } finally {
+      this.paused = null;
+    }
     this.stopWatch?.();
     this.stopWatch = null;
     this.host?.dispose?.();

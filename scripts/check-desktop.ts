@@ -131,6 +131,19 @@ async function checkCodeTools(page: Page) {
   }
 }
 
+/** Close the window as a person does, and make sure den-kit saved everything before it quit. */
+async function closeWindow() {
+  const process = app.process();
+  const exited = new Promise<number | null>(done => process.once('exit', done));
+  const closed = app.waitForEvent('close');
+  const started = performance.now();
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+  await closed;
+  const exitCode = await exited;
+  console.log(JSON.stringify({ quit: { exitCode, ms: Math.round(performance.now() - started) } }));
+  assert.equal(exitCode, 0, 'den-kit quit without saving everything.');
+}
+
 // Compare the real runtime's disk with the editor's ownership record in this fresh profile.
 async function checkProjectDisk(page: Page, discarded?: string) {
   const disk = await page.evaluate(async discarded => {
@@ -217,7 +230,7 @@ app.process().stderr?.on('data', data => {
   if (/Uncaught|ERR_FAILED/.test(line)) errors.push(line.slice(0, 1000));
 });
 async function reopen() {
-  await app.close();
+  await closeWindow();
   app = await launch();
   app.process().stderr?.on('data', data => {
     const line = String(data);
@@ -500,6 +513,7 @@ async function checkDesktop() {
       'edit',
     ])
       assert.ok(passed.includes(id), `Missing successful project check: ${id}`);
+    const recoveryMarker = randomUUID();
     const previewBeforeReopen = await page.evaluate(async marker => {
       const k = (window as unknown as { __kit: import('../src/editor/session.ts').KitSession })
         .__kit;
@@ -529,10 +543,10 @@ async function checkDesktop() {
         fix: 'Close and reopen den-kit, then try again.',
       };
       return before;
-    }, diskMarker);
+    }, recoveryMarker);
     console.log(JSON.stringify({ recoveryMarkerBeforeClose: previewBeforeReopen.disk }));
     assert.equal(previewBeforeReopen.disk.exitCode, 0);
-    assert.equal(previewBeforeReopen.disk.output, diskMarker);
+    assert.equal(previewBeforeReopen.disk.output, recoveryMarker);
     assert.equal(await page.locator('[data-testid=pod-start]').count(), 0);
     assert.match(
       await page.locator('[data-testid=pod-fix]').innerText(),
@@ -570,7 +584,7 @@ async function checkDesktop() {
             entry.command === 'npm install' && entry.output.includes('packages are up to date'),
         ),
       };
-    }, diskMarker);
+    }, recoveryMarker);
     console.log(
       JSON.stringify({
         recoveryAfterReopen: {
@@ -706,11 +720,7 @@ async function checkDesktop() {
     return k.doc.value.id;
   });
   // Closing the native window must flush even a change made before the autosave debounce.
-  const closed = app.waitForEvent('close');
-  await app.evaluate(({ BrowserWindow }) => {
-    BrowserWindow.getAllWindows()[0]!.close();
-  });
-  await closed;
+  await closeWindow();
   app = await launch();
   const reopened = await app.firstWindow();
   reopened.setDefaultTimeout(STEP_TIMEOUT);
@@ -756,9 +766,9 @@ async function checkDesktop() {
       };
     }, diskMarker);
     await checkProjectDisk(reopened);
+    console.log(JSON.stringify({ podDiskCheck }));
     assert.equal(podDiskCheck.persistent, true);
     assert.equal(podDiskCheck.packagesReused, true);
-    console.log(JSON.stringify({ podDiskCheck }));
     if (checkPod) {
       const switched = await reopened.evaluate(async marker => {
         const k = (window as unknown as { __kit: import('../src/editor/session.ts').KitSession })
@@ -785,9 +795,7 @@ async function checkDesktop() {
       assert.ok(
         await reopened.evaluate(id => localStorage.getItem('den-kit:project-disk:' + id), second),
       );
-      const quit = app.waitForEvent('close');
-      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
-      await quit;
+      await closeWindow();
       app = await launch();
       const clean = await app.firstWindow();
       await clean.waitForFunction(

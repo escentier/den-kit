@@ -20,10 +20,9 @@ function harness(sync: () => Promise<PodRunResult> = async () => success()) {
   const session = {
     catalog,
     doc: shallowRef(starter('bass', catalog)),
-  } as unknown as WorkspaceSession;
+  };
   const files = new Map<string, string>();
   let finishPreview: (() => void) | null = null;
-  let previewRunning = true;
   let releaseCommand: (() => void) | null = null;
   const run = vi.fn<PodHost['run']>(async command => {
     if (command === 'sync') return sync();
@@ -40,19 +39,22 @@ function harness(sync: () => Promise<PodRunResult> = async () => success()) {
     stopAll: async () => undefined,
     run,
     start(name, _script, options) {
+      let running = true;
       const done = new Promise<void>(resolve => {
-        finishPreview = resolve;
+        finishPreview = () => {
+          running = false;
+          resolve();
+        };
       });
       queueMicrotask(() => options?.onOutput?.('Project builder ready.\n'));
       return {
         name,
         done,
         get running() {
-          return previewRunning;
+          return running;
         },
         output: () => '',
         stop: async () => {
-          previewRunning = false;
           finishPreview?.();
         },
       };
@@ -64,14 +66,13 @@ function harness(sync: () => Promise<PodRunResult> = async () => success()) {
       return files.get(path) ?? null;
     },
     dispose() {
-      previewRunning = false;
       finishPreview?.();
       releaseCommand?.();
     },
   };
   const create = vi.fn(async () => host);
   const pod = new PodSession(
-    session,
+    session as unknown as WorkspaceSession,
     { is: 'available', workspace: { kind: 'fake', create } },
     kitFiles(),
   );
@@ -173,18 +174,70 @@ describe('project disk synchronization at shutdown', () => {
 });
 
 describe('a disk that keeps writes a moment after sync', () => {
-  it('waits that long before saying the disk was synchronized', async () => {
+  it('waits for the disk before saying it was synchronized, longer than sync itself may take', async () => {
     const h = harness();
-    Object.assign(h.host, { settleMs: 1000 });
+    let keep = () => {};
+    h.host.settle = vi.fn(() => new Promise<void>(resolve => (keep = resolve)));
     await boot(h);
     let settled = false;
     const done = h.pod.flush().then(() => {
       settled = true;
     });
-    await vi.advanceTimersByTimeAsync(999);
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(h.run).toHaveBeenLastCalledWith('sync', { cwd: '/home/test', timeoutMs: 2500 });
     expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
+    keep();
     await done;
     expect(settled).toBe(true);
   });
+
+  it('reports a disk that never keeps the writes', async () => {
+    const h = harness();
+    h.host.settle = () => new Promise(() => undefined);
+    await boot(h);
+    const failure = expect(h.pod.flush()).rejects.toThrow(
+      'Project storage synchronization failed.',
+    );
+    await vi.advanceTimersByTimeAsync(20_000);
+    await failure;
+  });
+
+  it.each(['fails', 'times out'])(
+    'offers retry on the same disk when Undo returns to a work before settling %s',
+    async outcome => {
+      const h = harness();
+      const dispose = vi.spyOn(h.host, 'dispose');
+      const start = vi.spyOn(h.host, 'start');
+      h.host.settle = vi.fn(
+        () =>
+          new Promise<void>((_, reject) => {
+            if (outcome === 'fails') setTimeout(() => reject(new Error('Disk error')), 15_000);
+          }),
+      );
+      await boot(h);
+      await h.pod.writeFile('marker', 'kept');
+      const { doc } = h.session;
+      const original = doc.value;
+      doc.value = { ...original, id: 'another' };
+      const failure = expect(h.pod.ensure()).rejects.toThrow(
+        'Project storage synchronization failed.',
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.host.settle).toHaveBeenCalledOnce();
+      doc.value = original;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await failure;
+      expect(h.pod.status.value.is).toBe('failed');
+      expect(h.pod.retryable).toBe(true);
+
+      const retry = h.pod.retry();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await retry).toBe(h.host);
+      expect(h.pod.status.value.is).toBe('ready');
+      expect(await h.pod.readFile('marker')).toBe('kept');
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(h.create).toHaveBeenCalledOnce();
+      expect(dispose).not.toHaveBeenCalled();
+    },
+  );
 });
