@@ -1,4 +1,4 @@
-// Release verification adapted from yuichkun/den: publish exactly the reviewed commit, never an older version.
+// Release verification adapted from escentier/den: publish exactly the reviewed commit, never an older version.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
@@ -72,7 +72,7 @@ export function packageVersions(root: string): Record<string, string> {
   const read = (path: string) => JSON.parse(readFileSync(resolve(root, path), 'utf8'));
   const pkg = read('package.json');
   assert.equal(pkg.name, 'den-kit');
-  assert.equal(pkg.repository?.url, 'git+https://github.com/yuichkun/den-kit.git');
+  assert.equal(pkg.repository?.url, 'git+https://github.com/escentier/den-kit.git');
   const lock = read('package-lock.json');
   return {
     'package.json': pkg.version,

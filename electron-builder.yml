@@ -64,6 +64,6 @@ dmg:
   writeUpdateInfo: false
 publish:
   provider: github
-  owner: yuichkun
+  owner: escentier
   repo: den-kit
   releaseType: draft

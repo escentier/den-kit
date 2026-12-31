@@ -16,7 +16,7 @@ DAW.
 
 ## Get den-kit
 
-Download den-kit from [GitHub Releases](https://github.com/yuichkun/den-kit/releases).
+Download den-kit from [GitHub Releases](https://github.com/escentier/den-kit/releases).
 
 - **Windows x64** — Run the `win-x64.exe` installer to install den-kit for your user account.
   The Windows build is unsigned, so Windows may warn you about an unknown publisher.

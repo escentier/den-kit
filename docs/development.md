@@ -8,7 +8,7 @@ or build of den. Use `vp install`, `vp run <script>` and `vp exec <tool>` instea
 npm, pnpm, yarn and npx in this repository. CI uses `npm ci` only to get `vp` itself.
 
 ```sh
-git clone https://github.com/yuichkun/den-kit.git
+git clone https://github.com/escentier/den-kit.git
 cd den-kit
 vp install --frozen-lockfile
 ```

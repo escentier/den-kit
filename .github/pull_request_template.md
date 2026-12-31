@@ -20,4 +20,4 @@
 
 ## Checks
 
-<!-- The checks you ran from https://github.com/yuichkun/den-kit/blob/main/docs/development.md#checks-and-tests, and their results. -->
+<!-- The checks you ran from https://github.com/escentier/den-kit/blob/main/docs/development.md#checks-and-tests, and their results. -->

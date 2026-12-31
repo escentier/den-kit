@@ -33,7 +33,7 @@ const signed = { kind: 'signed', publisher } as const;
 const unsigned = { kind: 'unsigned' } as const;
 const data = Buffer.from('packaging fixture');
 const digest = createHash('sha512').update(data).digest('base64');
-const prod = { provider: 'github', owner: 'yuichkun', repo: 'den-kit' };
+const prod = { provider: 'github', owner: 'escentier', repo: 'den-kit' };
 const local = { provider: 'generic', url: 'http://127.0.0.1:9/' };
 
 async function fixture(test = false) {
