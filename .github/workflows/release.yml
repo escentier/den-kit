@@ -12,7 +12,8 @@ permissions:
 
 jobs:
   validate:
-    if: github.repository == 'yuichkun/den-kit'
+    # This repository's ID: a fork has its own, and a change of name or owner keeps it.
+    if: github.repository_id == '1412940734'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
