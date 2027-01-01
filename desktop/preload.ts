@@ -37,6 +37,7 @@ if (process.isMainFrame && location.origin === expectedOrigin) {
     discardCodeOnQuit: () => ipcRenderer.invoke('den-kit:discard-code-on-quit'),
     installUpdate: () => ipcRenderer.invoke('den-kit:install-update'),
     storage: request => ipcRenderer.invoke('den-kit:storage', request),
+    crashes: on => ipcRenderer.invoke('den-kit:crashes', on),
     fetch: (url, maxBytes) => ipcRenderer.invoke('den-kit:fetch', { url, maxBytes }),
     workPermissions: (origin, allowed) =>
       ipcRenderer.invoke('den-kit:work-permissions', { origin, allowed }),

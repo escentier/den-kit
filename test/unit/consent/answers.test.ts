@@ -94,11 +94,16 @@ describe('with an account', () => {
   it('makes the device answer the account answer when the account has none', () => {
     const e = env();
     const kept = accountSays(signedIn(answered(nothingKept(), yes, e)), null, e);
-    expect(kept.account).toEqual({ is: 'unsent', answer: yes });
+    expect(kept.account).toEqual({ is: 'unsent', answer: yes, updatedAt: null, fromDevice: true });
     expect(stateOf(kept)).toMatchObject({ of: 'account', usage: { install: id(1) }, untold: [] });
     // The install goes on: what it sent before is linked to the account with the rest.
     expect(kept.install).toMatchObject({ id: id(1), began: 'first' });
-    expect(accountHas(kept, yes).account).toEqual({ is: 'read', answer: yes });
+    expect(accountHas(kept, yes, 1).account).toEqual({
+      is: 'read',
+      answer: yes,
+      updatedAt: 1,
+      fromDevice: true,
+    });
     reread(kept);
   });
 
@@ -120,7 +125,7 @@ describe('with an account', () => {
       untold: ['usage'],
     });
     expect(kept.install).toMatchObject({ began: 'account' });
-    expect(told(kept).untold).toEqual([]);
+    expect(told(kept, stateOf(kept)).untold).toEqual([]);
     reread(kept);
   });
 
@@ -130,6 +135,14 @@ describe('with an account', () => {
     expect(stateOf(kept)).toMatchObject({ of: 'account', untold: ['usage', 'crashes'] });
     // Reading the same answer again does not forget what is still to be told.
     expect(accountSays(kept, yes, e).untold).toEqual(['usage', 'crashes']);
+  });
+
+  it('acknowledges only the kinds shown and leaves a later warning alone', () => {
+    const kept = accountSays(signedIn(nothingKept()), yes, env());
+    const shown = stateOf({ ...kept, untold: ['usage'] });
+    const next = told({ ...kept, unconfirmed: true }, shown);
+    expect(next).toMatchObject({ untold: ['crashes'], unconfirmed: true });
+    expect(told(next, shown)).toBe(next);
   });
 
   it('follows an account that says no: nothing is sent while the person is signed in, and what the device sent is deleted', () => {
@@ -153,7 +166,38 @@ describe('with an account', () => {
       e,
     );
     expect(kept).toMatchObject({ install: { id: id(1) }, used: [id(1)], forgetting: [] });
+    const again = accountSays(kept, yes, e);
+    expect(stateOf(again)).toMatchObject({ crashes: true, untold: ['crashes'] });
+    expect(stateOf(signedOut(again, e))).toMatchObject({
+      of: 'device',
+      usage: { install: id(2) },
+      crashes: false,
+    });
   });
+
+  for (const saved of [false, true])
+    it(`restores an untouched permission from the account when a saved patch has a stale no (${saved ? 'lost reply' : 'same revision'})`, () => {
+      const mine = { ...yes, crashes: false };
+      const kept: Kept = {
+        ...nothingKept(),
+        device: no,
+        account: {
+          is: 'unsent',
+          answer: no,
+          updatedAt: 1,
+          edited: ['crashes'],
+          turnedOff: ['crashes'],
+          attempt: { id: id(42), answer: mine },
+        },
+      };
+      const next = saved
+        ? accountSays(kept, mine, env(), 2, id(42))
+        : accountSays(kept, yes, env(), 1);
+      expect(next.account).toMatchObject({ is: saved ? 'read' : 'unsent', answer: mine });
+      expect(stateOf(next)).toMatchObject({ usage: { install: id(1) }, untold: ['usage'] });
+      expect(next.forgetting).toEqual([]);
+      reread(next);
+    });
 
   it('asks again when the account answered an earlier question', () => {
     const e = env();
@@ -163,15 +207,90 @@ describe('with an account', () => {
 
   it('gives the account an answer changed here, and ignores what the account had before it arrives', () => {
     const e = env();
-    const before = accountSays(signedIn(nothingKept()), yes, e);
+    const before = accountSays(signedIn(nothingKept()), yes, e, 1);
     const kept = answered(before, { usage: false, crashes: true }, e);
     const mine = { usage: false, crashes: true, version: CONSENT_VERSION };
-    expect(kept.account).toEqual({ is: 'unsent', answer: mine });
+    expect(kept.account).toEqual({
+      is: 'unsent',
+      answer: mine,
+      turnedOff: ['usage'],
+      updatedAt: 1,
+    });
     expect(kept.forgetting).toEqual([id(1)]);
-    expect(accountSays(kept, yes, e)).toBe(kept);
+    expect(accountSays(kept, yes, e, 1)).toBe(kept);
     // The service has an answer given earlier, not this one: this one is still to be sent.
-    expect(accountHas(kept, yes)).toBe(kept);
-    expect(accountHas(kept, mine).account).toEqual({ is: 'read', answer: mine });
+    const pending = accountHas(kept, yes, 2);
+    expect(pending.account).toEqual({
+      is: 'unsent',
+      answer: mine,
+      turnedOff: ['usage'],
+      updatedAt: 2,
+    });
+    expect(accountHas(pending, mine, 3).account).toEqual({
+      is: 'read',
+      answer: mine,
+      updatedAt: 3,
+    });
+  });
+
+  it('keeps both opt-outs when the devices turned off different kinds', () => {
+    const e = env();
+    const before = accountSays(signedIn(answered(nothingKept(), yes, e)), yes, e, 10);
+    const here = answered(before, { usage: true, crashes: false }, e);
+    const merged = accountSays(here, { ...yes, usage: false }, e, 11);
+    expect(merged.account).toEqual({
+      is: 'unsent',
+      answer: no,
+      turnedOff: ['crashes'],
+      updatedAt: 11,
+    });
+    expect(merged.device).toEqual(no);
+    expect(merged.forgetting).toEqual([id(1)]);
+    expect(merged.install).toBeNull();
+    reread(merged);
+  });
+
+  it('keeps a no read from the account while the local switch change was being saved', () => {
+    const e = env();
+    const before = accountSays(signedIn(nothingKept()), yes, e, 1);
+    const there = accountSays(before, no, e, 2);
+    const here = answered(there, { usage: true, crashes: false }, e, before);
+    expect(here.account).toEqual({
+      is: 'unsent',
+      answer: no,
+      turnedOff: ['crashes'],
+      updatedAt: 2,
+    });
+    expect(here.install).toBeNull();
+  });
+
+  it('does not use an undated pending yes to override an account no', () => {
+    const e = env();
+    const saved = answered(signedIn(nothingKept()), yes, e);
+    const kept = readKept(JSON.stringify({ ...saved, account: { is: 'unsent', answer: yes } }));
+    expect(accountSays(kept, no, e, 1).account).toEqual({ is: 'read', answer: no, updatedAt: 1 });
+  });
+
+  it('reports a change being saved when the account session expires', () => {
+    const e = env();
+    const before = accountSays(signedIn(answered(nothingKept(), yes, e)), yes, e, 1);
+    const here = answered(signedOut(before, e), no, e, before);
+    expect(stateOf(here)).toMatchObject({
+      of: 'device',
+      usage: null,
+      crashes: false,
+      unconfirmed: true,
+    });
+    reread(here);
+  });
+
+  it('does not copy an account yes to an unanswered device when a session ends during a save', () => {
+    const e = env();
+    const before = accountSays(signedIn(nothingKept()), yes, e, 1);
+    const here = answered(signedOut(before, e), { usage: true, crashes: false }, e, before);
+    expect(stateOf(here)).toEqual({ is: 'asking', unconfirmed: true });
+    expect(here.install).toBeNull();
+    reread(here);
   });
 
   it('turns off in the device answer what is turned off while signed in, and turns nothing on there', () => {
@@ -189,14 +308,17 @@ describe('with an account', () => {
     const account = accountSays(signedIn(nothingKept()), yes, e);
     const changed = answered(account, { usage: true, crashes: false }, e);
     expect(changed.device).toBeNull();
-    expect(stateOf(signedOut(changed, e))).toEqual({ is: 'asking' });
+    const out = signedOut(changed, e);
+    expect(stateOf(out)).toEqual({ is: 'asking', unconfirmed: true });
+    reread(out);
+    expect(stateOf(told(out, stateOf(out)))).toEqual({ is: 'asking' });
   });
 
   it('takes the answer to its question as the answer of the device too', () => {
     const e = env();
     const kept = answered(accountSays(signedIn(nothingKept()), null, e), yes, e);
     expect(kept.device).toEqual(yes);
-    expect(kept.account).toEqual({ is: 'unsent', answer: yes });
+    expect(kept.account).toEqual({ is: 'unsent', answer: yes, updatedAt: null, fromDevice: true });
     expect(kept.install).toMatchObject({ began: 'first' });
   });
 
@@ -223,7 +345,7 @@ describe('crash reports', () => {
     expect(allowsCrashes(signedIn(here))).toBe(true);
     expect(allowsCrashes(accountSays(signedIn(here), no, e))).toBe(false);
     expect(allowsCrashes(accountSays(signedIn(nothingKept()), yes, e))).toBe(true);
-    expect(allowsCrashes(signedOut(accountSays(signedIn(here), no, e), e))).toBe(true);
+    expect(allowsCrashes(signedOut(accountSays(signedIn(here), no, e), e))).toBe(false);
   });
 
   it('are not allowed by a record that cannot be read', () => {
@@ -233,6 +355,15 @@ describe('crash reports', () => {
 });
 
 describe('a kept record', () => {
+  it('keeps a saved account no even when the device still has an earlier yes', () => {
+    const kept = readKept(JSON.stringify({ device: yes, account: { is: 'read', answer: no } }));
+    expect(stateOf(signedOut(kept, env()))).toMatchObject({
+      of: 'device',
+      usage: null,
+      crashes: false,
+    });
+  });
+
   it('counts as no answer when it cannot be read', () => {
     expect(readKept(null)).toEqual(nothingKept());
     expect(readKept('{')).toEqual(nothingKept());
