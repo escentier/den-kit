@@ -154,8 +154,8 @@ const assetUrls = computed(() =>
     ]),
   ),
 );
-const analyser = (probe: number) =>
-  probe >= 0 ? (engine.probeAnalysers[probe] ?? null) : engine.outAnalyser;
+const analyser = (probe: number | 'output') =>
+  probe === 'output' ? engine.outAnalyser : (engine.probeAnalysers[probe] ?? null);
 /** Tells the address of ?played= that the sound started, the first time it does. */
 const reportFirstSound = firstSoundReport(location.href);
 
@@ -235,6 +235,7 @@ onMounted(async () => {
     // The slots hold what the build's sound was compiled for.
     const frames = manifest.processor.assetFrames ?? {};
     generated.value = generate(read.doc, catalog, {
+      legacyProbes: manifest.processor.probeOrder !== 'code-unit',
       assetFrames: (_, path) => {
         const n = frames[path];
         return typeof n === 'number' && Number.isFinite(n) ? n : undefined;
