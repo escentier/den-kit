@@ -1976,15 +1976,13 @@ function movePorts(draft: Draft, id: NodeId, renames: RenamePairs) {
   }
 }
 
-/** Cables to or from `node` in `before` that `after` no longer has (a codebox port that went). */
-export function droppedCables(
-  before: PatchDocument,
-  after: PatchDocument,
-  node: NodeId,
-): PatchEdge[] {
-  return Object.values(before.edges).filter(
-    e => (e.from.node === node || e.to.node === node) && !after.edges[e.id],
-  );
+/**
+ * Compare the two sides of one codebox edit. A removed port can also take a
+ * parameter's cables on every use of a part, including through nested parts.
+ * A cable that follows a rename keeps its id.
+ */
+export function droppedCables(before: PatchDocument, after: PatchDocument): PatchEdge[] {
+  return Object.values(before.edges).filter(e => !Object.hasOwn(after.edges, e.id));
 }
 
 /** Drop cables to vanished ports, forget removed Codebox inputs and fill new value defaults. */
