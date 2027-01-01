@@ -197,6 +197,38 @@ describe('compile client', () => {
     workers[0]!.succeed();
     expect(await Promise.all(results)).toEqual(['a', 'superseded', 'superseded', 'd']);
   });
+
+  it.each(['cached', 'active'])('returning to the %s patch drops a queued edit', async latest => {
+    const { client, workers } = setup();
+    const cached = client.compile(gen('cached'), inputs);
+    const worker = workers[0]!;
+    worker.succeed();
+    await cached;
+    const active = client.compile(gen('active'), inputs);
+    const queued = client.compile(gen('edit'), inputs).catch(e => e.kind);
+    const undo = client.compile(gen(latest), inputs);
+    worker.succeed();
+    expect(worker.received.map(r => r.hash)).toEqual(['cached', 'active']);
+    expect(await queued).toBe('superseded');
+    expect((await active).hash).toBe('active');
+    expect((await undo).hash).toBe(latest);
+  });
+
+  it('looking up a cached patch leaves the queued edit in place', async () => {
+    const { client, workers } = setup();
+    const cached = client.compile(gen('cached'), inputs);
+    const worker = workers[0]!;
+    worker.succeed();
+    const active = client.compile(gen('active'), inputs);
+    const queued = client.compile(gen('edit'), inputs);
+    expect(client.cached('cached')).toBe(await cached);
+    worker.succeed();
+    expect(worker.received.map(r => r.hash)).toEqual(['cached', 'active', 'edit']);
+    worker.succeed();
+    expect((await active).hash).toBe('active');
+    expect((await queued).hash).toBe('edit');
+  });
+
   it('cache hits never recompile; identical in-flight requests share one compile', async () => {
     const { client, workers } = setup();
     const p1 = client.compile(gen('a'), inputs),

@@ -357,6 +357,7 @@ export class KitSession {
   /** Each work's conversation as this window last knew it: a work opened again (undo, redo) has it at once. */
   private conversations = new Map<string, string | null>();
   private compileSerial = 0;
+  private loadSerial = 0;
   private compileTimer: ReturnType<typeof setTimeout> | null = null;
   private autosaveHeld: boolean;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1434,7 +1435,9 @@ export class KitSession {
     // While each slot's sound fits its resident, the resident stays as it is; a new compile holds what each sound needs.
     const fitted = this.generateLive(true);
     const same = fitted.hash && fitted.hash === this.generated.value.hash;
-    const generated = same ? fitted : this.generateLive(false);
+    // With no previous slots there are no capacities to release on a new compile.
+    const generated =
+      same || !this.generated.value.assets.length ? fitted : this.generateLive(false);
     this.generated.value = generated;
     if (same) {
       // The same code can mark other params stepped (a knob's unit set to note).
@@ -1575,12 +1578,17 @@ export class KitSession {
   }
 
   private scheduleCompile() {
+    // Undo can request the same hash before the debounce expires. Only the latest request may load it.
+    this.compileSerial++;
+    // During playback, start an isolated edit promptly. Let a burst settle as usual.
+    const live = this.engine.running && this.engine.hasNode;
+    const delay = live && !this.compileTimer && !this.soundWork ? 32 : 120;
     if (this.compileTimer) clearTimeout(this.compileTimer);
     this.compile.value = { is: 'waiting' };
     this.compileTimer = setTimeout(() => {
       this.compileTimer = null;
       void this.compileNow();
-    }, 120);
+    }, delay);
   }
 
   /** Compile a sound on a compiler of its own: the live work's compiles neither replace it nor are replaced by it. */
@@ -1614,6 +1622,8 @@ export class KitSession {
 
   /** Compile the current document and swap it in. Old sound keeps playing on failure. */
   async compileNow(): Promise<Artifact | null> {
+    if (this.compileTimer) clearTimeout(this.compileTimer);
+    this.compileTimer = null;
     this.soundWork++;
     try {
       return await this.compileAndLoad();
@@ -1624,10 +1634,12 @@ export class KitSession {
   }
 
   private async compileAndLoad(): Promise<Artifact | null> {
+    const serial = ++this.compileSerial;
     // Each slot's resident holds what its sound needs: a sound's length is known once it is decoded.
     const unknown = this.unknownSounds();
     if (unknown.size) {
       await this.learnFrames(unknown);
+      if (serial !== this.compileSerial) return null;
       this.generated.value = this.generateLive(false);
     }
     const doc = this.doc.value,
@@ -1644,7 +1656,6 @@ export class KitSession {
       }
       return null;
     }
-    const serial = ++this.compileSerial;
     const previous = this.compile.value;
     this.compile.value = { is: 'compiling' };
     // A sound that was compiled before is not compiled again, so nothing is recorded for it.
@@ -1666,23 +1677,24 @@ export class KitSession {
       const artifact = await this.compiler.compile(generated, compileInputs(doc, generated));
       this.compilerStarted = true;
       compiled('ok', generated.issues, artifact.wasm.byteLength);
-      if (this.generated.value.hash !== artifact.hash) return artifact; // a newer edit is on its way
+      if (serial !== this.compileSerial || this.generated.value.hash !== artifact.hash)
+        return artifact;
       this.compileIssues.value = [];
       this.wasmBytes.value = artifact.wasm.byteLength;
       this.compile.value = { is: 'ok' };
-      if (this.engine.running) await this.loadIntoEngine(artifact);
+      if (this.engine.running) await this.loadIntoEngine(artifact, previous.is === 'waiting');
       return artifact;
     } catch (error) {
       if (error instanceof CompileFailure) compiled(error.kind, error.issues);
       else compiled('error', []);
+      if (serial !== this.compileSerial) return null;
       if (error instanceof CompileFailure && error.kind === 'superseded') {
         // Superseded by something other than a newer compileNow: do not leave it compiling.
-        if (serial === this.compileSerial && !this.compileTimer)
-          this.compile.value = this.compiler.cached(this.generated.value.hash)
-            ? { is: 'ok' }
-            : previous.is === 'compiling' || previous.is === 'waiting'
-              ? { is: 'idle' }
-              : previous;
+        this.compile.value = this.compiler.cached(this.generated.value.hash)
+          ? { is: 'ok' }
+          : previous.is === 'compiling' || previous.is === 'waiting'
+            ? { is: 'idle' }
+            : previous;
         return null;
       }
       if (this.generated.value.hash !== generated.hash) return null;
@@ -1695,10 +1707,18 @@ export class KitSession {
     }
   }
 
-  private async loadIntoEngine(artifact: Artifact) {
+  private async loadIntoEngine(artifact: Artifact, keepCurrent = false) {
+    // Starting audio can also load a cached sound without a compile.
+    const compile = this.compileSerial;
+    const load = ++this.loadSerial;
+    const current = () =>
+      load === this.loadSerial &&
+      compile === this.compileSerial &&
+      this.generated.value.hash === artifact.hash;
     const g = this.generated.value;
     try {
       await this.engine.load(artifact, {
+        keepCurrent,
         values: { ...g.values },
         stepped: steppedParams(g),
         voices: !!g.voices,
@@ -1708,18 +1728,18 @@ export class KitSession {
       });
       // This version plays now: a load error it showed goes (its compile error cannot be, as it compiled).
       if (
-        this.generated.value.hash === artifact.hash &&
+        current() &&
         this.engine.currentHash === artifact.hash &&
         this.compile.value.is === 'error'
       )
         this.compile.value = { is: 'ok' };
     } catch (error) {
+      if (!current()) return;
       this.toast(
         'error',
         `Audio: ${error instanceof Error ? error.message : String(error)} (the previous sound keeps playing)`,
       );
       // What plays is not this patch: say so where a patch that does not compile says it, until a load succeeds.
-      if (this.generated.value.hash !== artifact.hash) return;
       this.compile.value = {
         is: 'error',
         message: `The sound of this version could not start, so den-kit keeps playing the last one that did: ${error instanceof Error ? error.message : String(error)}`,

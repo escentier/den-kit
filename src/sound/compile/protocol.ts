@@ -22,6 +22,8 @@ export interface Artifact {
   meta: WorkletMeta;
   moduleSource: string;
   wasm: ArrayBuffer;
+  /** Keep the worker's optimized code alive for V8 to reuse when unworklet loads these bytes. */
+  wasmModule?: WebAssembly.Module;
   processorName: string;
   sampleRate: number;
   compileMs: number;

@@ -5,7 +5,7 @@
 // (`listen`): the copy has no gap, because the context is not replaced for upkeep while it is made. And what a node is
 // sent to go silent, and when a patch that was muted because it ran away is heard again.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { createNode } from '@unworklet/core';
+import { createNode, type NodeErrorEvent } from '@unworklet/core';
 import {
   AudioEngine,
   type EngineEvents,
@@ -18,6 +18,8 @@ vi.mock('@unworklet/core', () => ({ createNode: vi.fn() }));
 vi.mock('@unworklet/core/worklet', () => ({ makeWorkletNamespaceFromMeta: () => ({}) }));
 
 class FakeParam {
+  minValue = 0;
+  maxValue = 1;
   ramps: Array<{ value: number; time: number }> = [];
   value: number;
   constructor(value = 0) {
@@ -135,6 +137,7 @@ const made: Array<{
   sent: unknown[];
   /** Reports runaway audio from the node's processor. */
   runaway: () => void;
+  error: (event: NodeErrorEvent) => void;
 }> = [];
 
 beforeEach(() => {
@@ -158,6 +161,7 @@ beforeEach(() => {
       );
     ctx.nodes++;
     const health: Array<() => void> = [];
+    const errors: Array<(event: NodeErrorEvent) => void> = [];
     const sent: unknown[] = [];
     const node = {
       outputs: { main: new FakeNode(ctx) },
@@ -168,10 +172,16 @@ beforeEach(() => {
         kitHealth: { on: (listener: () => void) => health.push(listener) },
         reset: { emit: () => sent.push('reset') },
       },
-      onError: vi.fn(),
+      onError: (listener: (event: NodeErrorEvent) => void) => errors.push(listener),
       dispose: vi.fn(),
     };
-    made.push({ ctx, dispose: node.dispose, sent, runaway: () => health.forEach(h => h()) });
+    made.push({
+      ctx,
+      dispose: node.dispose,
+      sent,
+      runaway: () => health.forEach(h => h()),
+      error: event => errors.forEach(h => h(event)),
+    });
     return node;
   }) as never);
 });
@@ -268,6 +278,135 @@ describe('replacing the audio context', () => {
     expect(FakeContext.made).toHaveLength(1);
     await engine.load(artifact('a'), info());
     expect(FakeContext.made).toHaveLength(2);
+  });
+
+  it('keeps the playing node on an early undo only when nothing needs to be reloaded', async () => {
+    const error = vi.fn();
+    const engine = await running({}, { error });
+    const a = artifact('a');
+    const same = { ...info(), keepCurrent: true, values: { gain: 0.5 } };
+    await engine.load(a, same);
+    made[0]!.error({ code: 'sab-unavailable' });
+    await engine.load(a, same);
+    expect(error).not.toHaveBeenCalled();
+    expect(made).toHaveLength(1);
+    await engine.load(a, { ...same, values: { gain: 0.7 } });
+    expect(made).toHaveLength(2);
+    await engine.load(a, {
+      ...same,
+      values: { gain: 0.7 },
+      assets: [{ event: 'sample', kind: 'bytes', key: 'sound', read: async () => null }],
+    });
+    expect(made).toHaveLength(3);
+    await engine.dispose();
+  });
+
+  it.each([
+    { code: 'wasm-trap', message: 'unreachable' },
+    { code: 'block-length-mismatch', expected: 128, received: 256 },
+    { code: 'worklet-initialize-not-called' },
+  ] as const)('replaces a silent processor on early undo after $code', async failure => {
+    const error = vi.fn();
+    const engine = await running({ rotateAfterNodes: 1 }, { error });
+    const a = artifact('a');
+    const undo = () => engine.load(a, { ...info(), keepCurrent: true });
+    await engine.load(a, info());
+    made[0]!.error(failure);
+    expect(error).toHaveBeenCalledWith(
+      'message' in failure ? failure.message : JSON.stringify(failure),
+    );
+    await undo();
+    expect(made).toHaveLength(2);
+    expect(engine.stats.rotations).toBe(1);
+    await undo();
+    expect(made).toHaveLength(2);
+    await engine.dispose();
+  });
+
+  it('an undo supersedes a node already being made, even when going back to the current program', async () => {
+    const engine = await running({});
+    const a = artifact('a');
+    await engine.load(a, info());
+    const pending = engine.load(artifact('b'), info());
+    await engine.load(a, { ...info(), keepCurrent: true });
+    await pending;
+    expect(made[1]!.dispose).toHaveBeenCalledOnce();
+    expect(engine.currentHash).toBe('a');
+    expect(engine.stats.swaps).toBe(2);
+    await engine.dispose();
+  });
+
+  it('starts both sides of a live edit on the same block even if the audio clock advances', async () => {
+    const engine = await running({ crossfadeMs: 30 });
+    const ctx = FakeContext.made[0]!;
+    let frame = 0;
+    vi.spyOn(ctx, 'currentTime', 'get').mockImplementation(() => (frame += 128) / ctx.sampleRate);
+    const gain = () => (engine as unknown as { current: { gain: FakeNode } }).current.gain;
+    await engine.load(artifact('a'), info());
+    const first = gain();
+    await engine.load(artifact('b'), info());
+    const end = gain().gain.ramps.at(-1)!.time;
+    expect(first.gain.ramps.at(-1)).toEqual({ value: 0, time: end });
+    await engine.dispose();
+  });
+
+  it('releases a faded sound after the missing last block without waiting for a stalled clock', async () => {
+    vi.useFakeTimers();
+    const engine = await running({ crossfadeMs: 30 });
+    const loading = swaps(engine, 2);
+    await vi.advanceTimersByTimeAsync(20);
+    await loading;
+    const ctx = FakeContext.made[0]!;
+    const old = (engine as unknown as { fading: { gain: FakeNode }[] }).fading[0]!.gain;
+    const end = old.gain.ramps.at(-1)!.time;
+    const clock = vi.spyOn(ctx, 'currentTime', 'get').mockReturnValue(end - 32 / ctx.sampleRate);
+    await vi.advanceTimersByTimeAsync(26);
+    expect(made[0]!.dispose).not.toHaveBeenCalled();
+    clock.mockReturnValue(end + 96 / ctx.sampleRate);
+    await vi.advanceTimersByTimeAsync(6);
+    expect(made[0]!.dispose).toHaveBeenCalledOnce();
+    await engine.dispose();
+  });
+
+  it('retires the previous processor when its fade ends, allowing for a late audio clock', async () => {
+    vi.useFakeTimers();
+    const engine = await running({ crossfadeMs: 30 });
+    const load = async (hash: string) => {
+      const loaded = engine.load(artifact(hash), info());
+      await vi.advanceTimersByTimeAsync(12);
+      await loaded;
+    };
+    await load('a');
+    await load('b');
+    expect(made[0]!.dispose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(32);
+    expect(made[0]!.dispose).toHaveBeenCalledOnce();
+    await load('c');
+    const ctx = FakeContext.made[0]!;
+    vi.spyOn(ctx, 'currentTime', 'get').mockReturnValue(ctx.currentTime);
+    await vi.advanceTimersByTimeAsync(32);
+    expect(made[1]!.dispose).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(40);
+    expect(made[1]!.dispose).toHaveBeenCalledOnce();
+    await engine.dispose();
+  });
+
+  it('skips unchanged initial values only on a fresh node', async () => {
+    const engine = await running({});
+    const create = vi.mocked(createNode).getMockImplementation()!;
+    const gain = new FakeParam(Math.fround(0.3));
+    const glide = vi.spyOn(gain, 'setTargetAtTime');
+    vi.mocked(createNode).mockImplementationOnce(async (...args) => {
+      const node = await create(...args);
+      Object.assign(node.params, { gain });
+      return node;
+    });
+    await engine.load(artifact('a'), { ...info(), values: { gain: 0.3 } });
+    expect(glide).not.toHaveBeenCalled();
+    // During a glide the audio thread can lag, so an apparent match still needs to be sent.
+    engine.setParam('gain', 0.3);
+    expect(glide).toHaveBeenCalledOnce();
+    await engine.dispose();
   });
 
   it('plays the old context until the swap fades it out, in its own time, and closes it after', async () => {

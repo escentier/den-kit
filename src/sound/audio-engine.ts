@@ -44,6 +44,8 @@ export const PARAM_GLIDE_SECONDS = 0.015;
 const HEALTH_PAUSE_MS = 250;
 
 export interface LoadInfo {
+  /** An edit can be undone while compiling, leaving the requested sound already playing. */
+  keepCurrent?: boolean;
   values: Record<string, number>;
   /** AudioParams the load sets at once, including gates, pitch in steps and parameters with glide off. */
   stepped?: readonly string[];
@@ -64,6 +66,8 @@ type Health = { is: 'heard'; times: number[]; from: number } | { is: 'muted' };
 
 interface Live {
   node: Node;
+  /** The processor can only emit silence for the rest of this node's lifetime. */
+  failed: boolean;
   gain: GainNode;
   artifact: Artifact;
   info: LoadInfo;
@@ -411,6 +415,24 @@ export class AudioEngine {
    */
   async load(artifact: Artifact, info: LoadInfo): Promise<void> {
     const serial = ++this.loadSerial;
+    // Reuse only the exact cached program, in this context, before a different load has
+    // started touching the live graph. Values and sample contents are not part of its hash.
+    const live = this.current;
+    if (
+      info.keepCurrent &&
+      live?.artifact === artifact &&
+      !live.failed &&
+      live.ctx === this.ctx &&
+      !this.loadingValues &&
+      !this.rotating &&
+      !this.stopped &&
+      !this.healthMuted &&
+      !info.assets?.length &&
+      !live.info.assets?.length &&
+      Object.keys(live.info.values).length === Object.keys(info.values).length &&
+      Object.entries(info.values).every(([name, value]) => live.info.values[name] === value)
+    )
+      return;
     try {
       await this.swapIn(artifact, info, serial, false);
     } catch (error) {
@@ -517,9 +539,11 @@ export class AudioEngine {
     node.outputs.main!.connect(gain);
     gain.connect(this.rawAnalyser!);
     if (info.audioIn && node.inputs.main) input.connect(node.inputs.main);
+    const live: Live = { node, gain, artifact, info, ctx, master, input, sent, failed: false };
     node.onError(event => {
-      if (event.code !== 'sab-unavailable')
-        this.events.error?.('message' in event ? String(event.message) : JSON.stringify(event));
+      if (event.code === 'sab-unavailable') return; // unworklet falls back to postMessage
+      live.failed = true;
+      this.events.error?.('message' in event ? String(event.message) : JSON.stringify(event));
     });
     // The sounding node and the one being swapped in count (a patch can run away within its first
     // render quanta, before it becomes current); a runaway node that is fading out must not mute its replacement.
@@ -528,7 +552,6 @@ export class AudioEngine {
         if (this.current?.node === node || this.incoming === node) this.onHealth();
       });
     this.attachProbes(node, info.probes);
-    const live: Live = { node, gain, artifact, info, ctx, master, input, sent };
     // Wall time is not audio time: a newly resumed device may take longer to start rendering, and a host may hold
     // its audio still for any length of time.
     const rendered = ctx.currentTime + 256 / ctx.sampleRate;
@@ -555,35 +578,47 @@ export class AudioEngine {
       this.stats.disposed++;
       return;
     }
-    const now = ctx.currentTime,
-      fade = this.options.crossfadeMs / 1000;
-    gain.gain.setValueAtTime(0, now);
-    gain.gain.linearRampToValueAtTime(1, now + fade);
     const previous = this.current;
     this.current = live;
     this.incoming = null;
     this.incomingSent = null;
     this.loadingValues = null;
-    // The node was made with the values the load began with; knobs may have moved since.
+    // Only schedule automation for knobs that moved since the node got its initial values.
     for (const [name, value] of Object.entries(info.values))
-      this.applyParam(live, name, value, !!info.stepped?.includes(name));
+      if (node.params[name]?.value !== Math.fround(value))
+        this.applyParam(live, name, value, !!info.stepped?.includes(name));
     // Send held notes once the new node has started, including keys pressed while it was loading.
     if (info.voices)
       for (const [note, presses] of this.held)
         for (const { velocity } of presses)
           node.midi.midi?.send({ type: 'noteOn', channel: 0, note, velocity } as never);
-    this.stats.swaps++;
-    this.retryAfterChange(); // a new patch gets a fresh chance if the old one had to be muted
-    this.resume(); // a new patch is heard
+    // Set both ramps together, after preparing the incoming sound. A block can pass while
+    // setting parameters or sending held notes, even when both nodes share a clock.
+    const now = ctx.currentTime,
+      fade = this.options.crossfadeMs / 1000;
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(1, now + fade);
     if (previous) {
       // In the context this one replaced, if it was replaced: each context has its own time.
-      const then = previous.ctx.currentTime;
+      const then = previous.ctx === ctx ? now : previous.ctx.currentTime;
       previous.gain.gain.cancelScheduledValues(then);
       previous.gain.gain.setValueAtTime(previous.gain.gain.value, then);
       previous.gain.gain.linearRampToValueAtTime(0, then + fade);
       this.fading.push(previous);
-      setTimeout(() => this.retire(previous), this.options.crossfadeMs + 40);
+      // Audio time advances in blocks. Recheck a late fade without running both patches
+      // through the whole grace period. A stalled device still gets the same deadline.
+      const deadline = performance.now() + this.options.crossfadeMs + 40;
+      const retire = () => {
+        if (!this.fading.includes(previous)) return;
+        if (previous.ctx.currentTime >= then + fade || performance.now() >= deadline)
+          this.retire(previous);
+        else setTimeout(retire, 4);
+      };
+      setTimeout(retire, this.options.crossfadeMs);
     }
+    this.stats.swaps++;
+    this.retryAfterChange(); // a new patch gets a fresh chance if the old one had to be muted
+    this.resume(); // a new patch is heard
     // At most two nodes alive: retire anything older immediately.
     while (this.fading.length > 1) this.retire(this.fading[0]!);
     this.applyTestSignal();

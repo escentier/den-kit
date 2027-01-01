@@ -1,5 +1,5 @@
 // Disposable compile worker: codebox type check → evaluate → unworklet compile →
-// WebAssembly validation → worklet module source. The client terminates it on
+// WebAssembly validation and warm-up → worklet module source. The client terminates it on
 // timeout (a codebox loop cannot be interrupted any other way). A codebox's code
 // runs here while the sound is built, on den-kit's own origin, so the worker keeps
 // only computing before it runs any: code in a work stays away from
@@ -14,6 +14,7 @@ import types from 'virtual:kit-types';
 import { createTypeProject } from './type-project.ts';
 import { evaluate, EvaluationError } from './evaluate.ts';
 import { attributeError } from './compile-errors.ts';
+import { warmUp } from './warm-up.ts';
 import type { CompileRequest, CompileResponse, RenderRequest, RenderResponse } from './protocol.ts';
 import type { Issue } from '../../work/issues.ts';
 import { analyse, spectrogramPng, testSignal } from '../analysis.ts';
@@ -191,7 +192,8 @@ worker.onmessage = async event => {
     }
     const compiled = await compile(processor, { sampleRate: 48000 });
     // Validate now so the function-size limit is reported here, not when the worklet loads.
-    await WebAssembly.compile(compiled.wasm as BufferSource);
+    const module = await WebAssembly.compile(compiled.wasm as BufferSource);
+    const wasmModule = warmUp(module, (1000 * compiled.renderQuantumSize) / compiled.sampleRate);
     const meta = extractWorkletMeta(
       compiled.graph as unknown as Parameters<typeof extractWorkletMeta>[0],
     );
@@ -209,6 +211,7 @@ worker.onmessage = async event => {
           meta,
           moduleSource,
           wasm,
+          wasmModule,
           processorName,
           sampleRate: 48000,
           compileMs: performance.now() - started,
