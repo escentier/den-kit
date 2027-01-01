@@ -39,7 +39,7 @@ export function parseUpdateInfo(text: string): UpdateInfo {
 
 function checkGithubFeed(config: Record<string, unknown>) {
   assert.equal(config.provider, 'github');
-  assert.equal(config.owner, 'yuichkun');
+  assert.equal(config.owner, 'escentier');
   assert.equal(config.repo, 'den-kit');
   assert.equal(config.host ?? 'github.com', 'github.com');
   assert.equal(config.protocol ?? 'https', 'https');

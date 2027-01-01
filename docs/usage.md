@@ -116,7 +116,7 @@ See [Custom code parts](#custom-code-parts) for project setup on both Windows an
 The desktop app's interface is in English, and it bundles only English localizations, so Electron's menus and dialogs also appear in English.
 
 On Windows x64, download the `win-x64.exe` installer from
-[GitHub Releases](https://github.com/yuichkun/den-kit/releases) to install den-kit for your user account.
+[GitHub Releases](https://github.com/escentier/den-kit/releases) to install den-kit for your user account.
 The installer is unsigned, so Windows may warn you about an unknown publisher.
 
 Installed from a release, den-kit downloads new versions in the background and installs

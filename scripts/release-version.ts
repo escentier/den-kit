@@ -1,4 +1,4 @@
-// Release PR preparation, following yuichkun/den's release-PR model.
+// Release PR preparation, following escentier/den's release-PR model.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 

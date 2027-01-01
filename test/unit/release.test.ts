@@ -6,7 +6,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { checkRelease, tagsFromRemote, type ReleaseFacts } from '../../scripts/release-check.ts';
+import {
+  checkRelease,
+  packageVersions,
+  tagsFromRemote,
+  type ReleaseFacts,
+} from '../../scripts/release-check.ts';
 import { parseVersion, prepareVersion } from '../../scripts/release-version.ts';
 import {
   checkDraftAssets,
@@ -90,6 +95,10 @@ describe('keyless desktop packages', () => {
 });
 
 describe('release checks', () => {
+  it('accepts the release repository in the checked-in package manifest', () => {
+    expect(() => packageVersions('.')).not.toThrow();
+  });
+
   it('checks all builds at the reviewed commit before tagging and publishing', () => {
     const yaml = createRequire(import.meta.url)('js-yaml');
     const { jobs } = yaml.load(
@@ -531,7 +540,7 @@ releaseDate: '2026-11-01T00:00:00.000Z'
 
 describe('release pull request of a push to main', () => {
   const sha = 'a'.repeat(40);
-  const repository = 'yuichkun/den-kit';
+  const repository = 'escentier/den-kit';
   type Changes = Partial<Omit<PullRequestSummary, 'head'>> & {
     head?: Partial<PullRequestSummary['head']>;
   };
@@ -575,10 +584,10 @@ describe('release pull request of a push to main', () => {
   });
 
   it.each([
-    ['Merge pull request #328 from yuichkun/release/v0.10.0', 328],
+    ['Merge pull request #328 from escentier/release/v0.10.0', 328],
     ['Merge pull request #7 from someone/den-kit', 7],
     ['Keep the last change when a browser page closes (#325)', null],
-    ['Revert "Merge pull request #12 from yuichkun/feature"', null],
+    ['Revert "Merge pull request #12 from escentier/feature"', null],
   ])('reads the pull request number in %j as %s', (subject, number) => {
     expect(mergedPullNumber(subject)).toBe(number);
   });
